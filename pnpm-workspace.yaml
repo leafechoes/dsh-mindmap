@@ -1,0 +1,5 @@
+# pnpm 12 的安装脚本白名单。没有这份文件时 esbuild 的安装脚本会被拦掉，
+# `pnpm install` 以 ERR_PNPM_IGNORED_BUILDS 退出（退出码 1），新机器上容易误判成"装坏了"。
+# 注：pnpm 12 已不再读取 package.json 里的 "pnpm.onlyBuiltDependencies"，请只改这里。
+allowBuilds:
+  esbuild: true

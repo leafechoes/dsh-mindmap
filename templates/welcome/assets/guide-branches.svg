@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="264" viewBox="0 0 460 264" font-family="system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <marker id="af" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#39c6a0"/></marker>
+    <marker id="ab" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#5b9dff"/></marker>
+    <marker id="ab2" viewBox="0 0 8 8" refX="1" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M8 0 L0 4 L8 8 z" fill="#5b9dff"/></marker>
+    <marker id="ao" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#f0a83c"/></marker>
+    <marker id="ap" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#e46bb0"/></marker>
+  </defs>
+  <rect width="460" height="264" rx="14" fill="#14151a"/>
+  <rect x="0.5" y="0.5" width="459" height="263" rx="14" fill="none" stroke="#2f323d"/>
+  <text x="16" y="26" fill="#e7e9f0" font-size="12.5" font-weight="600">五种支线：靠颜色 + 箭头 + 线型区分</text>
+
+  <text x="16" y="62" fill="#39c6a0" font-size="11" font-weight="600">推导</text>
+  <line x1="72" y1="58" x2="368" y2="58" stroke="#39c6a0" stroke-width="1.8" marker-end="url(#af)"/>
+  <text x="380" y="62" fill="#9aa0b4" font-size="9.5">单箭头实线</text>
+
+  <text x="16" y="98" fill="#5b9dff" font-size="11" font-weight="600">对比</text>
+  <line x1="72" y1="94" x2="368" y2="94" stroke="#5b9dff" stroke-width="1.8" marker-end="url(#ab)" marker-start="url(#ab2)"/>
+  <text x="380" y="98" fill="#9aa0b4" font-size="9.5">双箭头</text>
+
+  <text x="16" y="134" fill="#f0a83c" font-size="11" font-weight="600">举例</text>
+  <line x1="72" y1="130" x2="368" y2="130" stroke="#f0a83c" stroke-width="1.8" stroke-dasharray="7 5" marker-end="url(#ao)"/>
+  <text x="380" y="134" fill="#9aa0b4" font-size="9.5">单箭头虚线</text>
+
+  <text x="16" y="170" fill="#e46bb0" font-size="11" font-weight="600">解答</text>
+  <line x1="72" y1="166" x2="368" y2="166" stroke="#e46bb0" stroke-width="1.8" marker-end="url(#ap)"/>
+  <text x="380" y="170" fill="#9aa0b4" font-size="9.5">题目 → 答案</text>
+
+  <text x="16" y="206" fill="#8f9bb3" font-size="11" font-weight="600">关联</text>
+  <line x1="72" y1="202" x2="368" y2="202" stroke="#8f9bb3" stroke-width="1.8" stroke-dasharray="7 5"/>
+  <text x="380" y="206" fill="#9aa0b4" font-size="9.5">无箭头虚线</text>
+
+  <text x="16" y="232" fill="#9aa0b4" font-size="10">「解答」和「推导」画法完全一样，只有颜色不同——所以第 5 种是加出来的，</text>
+  <text x="16" y="248" fill="#9aa0b4" font-size="10">不是原来四种里的一种。题解的两张卡都用「题解」标签，跟这条线同色。</text>
+</svg>

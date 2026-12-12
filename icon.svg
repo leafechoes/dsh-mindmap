@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="思维导图">
+  <g fill="none" stroke="#7aa2ff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 32h8c4 0 6-6 10-6h6"/>
+    <path d="M28 32h6c4 0 6 6 10 6h6"/>
+    <path d="M28 32h22"/>
+  </g>
+  <circle cx="16" cy="32" r="7" fill="#7aa2ff"/>
+  <circle cx="52" cy="20" r="5.5" fill="#cfd6e4"/>
+  <circle cx="52" cy="44" r="5.5" fill="#cfd6e4"/>
+  <circle cx="52" cy="32" r="4.5" fill="#9aa4bb"/>
+</svg>

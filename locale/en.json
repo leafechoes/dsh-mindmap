@@ -1,0 +1,9 @@
+{
+  "title": "Mind Map",
+  "description": "Turn study material into an editable knowledge map: dark grid canvas, card-based knowledge tree, formulas and figures.",
+  "panel": {
+    "library": "Maps",
+    "create": "New map",
+    "empty": "No maps yet. Create one from the top-right corner."
+  }
+}

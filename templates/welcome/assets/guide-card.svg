@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="300" viewBox="0 0 460 300" font-family="system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif">
+  <rect width="460" height="300" rx="14" fill="#14151a"/>
+  <rect x="0.5" y="0.5" width="459" height="299" rx="14" fill="none" stroke="#2f323d"/>
+  <text x="16" y="26" fill="#e7e9f0" font-size="12.5" font-weight="600">一张卡身上有四处按钮（按状态分层露出）</text>
+
+  <!-- 左侧标注 -->
+  <text x="16" y="72" fill="#e7e9f0" font-size="10.5">上缘色条 = 标题级别</text>
+  <text x="16" y="87" fill="#9aa0b4" font-size="9.5">只换色，不改卡片大小</text>
+  <path d="M126 62 H 170" stroke="#4d5265" stroke-width="1"/>
+  <text x="16" y="120" fill="#e7e9f0" font-size="10.5">左缘色条 = 标签</text>
+  <text x="16" y="135" fill="#9aa0b4" font-size="9.5">多标签平分这一条</text>
+  <path d="M126 112 H 170" stroke="#4d5265" stroke-width="1"/>
+
+  <!-- 卡片本体 -->
+  <rect x="170" y="58" width="170" height="100" rx="10" fill="#181a21" stroke="#3a3d4a"/>
+  <rect x="170" y="54" width="170" height="4" rx="2" fill="#7aa2ff"/>
+  <rect x="170" y="62" width="4" height="44" rx="2" fill="#5b9dff"/>
+  <rect x="170" y="106" width="4" height="48" rx="2" fill="#f0a83c"/>
+  <text x="188" y="88" fill="#e7e9f0" font-size="11" font-weight="600">二级标题卡</text>
+  <text x="188" y="110" fill="#9aa0b4" font-size="10">正文写在这里，可以带公式与图</text>
+  <text x="188" y="130" fill="#9aa0b4" font-size="10">双击就进编辑，不动菜单</text>
+
+  <!-- 右缘两个 + -->
+  <circle cx="352" cy="82" r="10" fill="#1b1e26" stroke="#4a4f60"/>
+  <text x="352" y="86.5" fill="#e7e9f0" font-size="12" text-anchor="middle">+</text>
+  <circle cx="352" cy="112" r="10" fill="#1b1e26" stroke="#4a4f60"/>
+  <text x="352" y="116.5" fill="#e7e9f0" font-size="12" text-anchor="middle">+</text>
+  <path d="M362 82 H 380" stroke="#4d5265" stroke-width="1"/>
+  <path d="M362 112 H 380" stroke="#4d5265" stroke-width="1"/>
+  <text x="384" y="86" fill="#e7e9f0" font-size="10">主干</text>
+  <text x="384" y="116" fill="#e7e9f0" font-size="10">支线</text>
+
+  <!-- 尾巴上的折叠钮 -->
+  <circle cx="255" cy="166" r="9" fill="#1b1e26" stroke="#4a4f60"/>
+  <text x="255" y="170" fill="#9aa0b4" font-size="10" text-anchor="middle">⌄</text>
+  <text x="270" y="170" fill="#e7e9f0" font-size="10">尾巴圆钮 = 折叠</text>
+
+  <!-- 下方一排 -->
+  <rect x="186" y="184" width="30" height="20" rx="10" fill="#161a22" stroke="#3f4352"/>
+  <text x="201" y="198" fill="#63d29a" font-size="11" text-anchor="middle">✓</text>
+  <rect x="222" y="184" width="30" height="20" rx="10" fill="#161a22" stroke="#3f4352"/>
+  <text x="237" y="198" fill="#f06565" font-size="11" text-anchor="middle">?</text>
+  <rect x="258" y="184" width="48" height="20" rx="10" fill="#161a22" stroke="#3f4352"/>
+  <text x="282" y="198" fill="#9aa0b4" font-size="10" text-anchor="middle">讲解</text>
+  <text x="186" y="222" fill="#e7e9f0" font-size="10">✓ 已掌握 · ? 有疑问 · 讲解（只挂正文卡）</text>
+
+  <text x="16" y="248" fill="#9aa0b4" font-size="10">悬停 → 只露折叠钮和两个 ＋；单击选中 / 双击编辑 → 全部露出；</text>
+  <text x="16" y="262" fill="#9aa0b4" font-size="10">卡片贴左边放不下时，标签列整列翻到右侧；贴下沿时下方那排翻到卡上方。</text>
+  <text x="16" y="284" fill="#6b7186" font-size="9.5">圆钮 20px · 圆角 7 · 描边 rgba(127,127,140,.32) · 与卡片之间留 8px 过桥区</text>
+</svg>

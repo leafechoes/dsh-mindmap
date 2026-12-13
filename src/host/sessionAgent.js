@@ -30,6 +30,8 @@ import { isFigureCard } from '../client/cardModel.js'
 import { buildSections, searchMaterials } from './sections.js'
 import { addUsage } from './usage.js'
 import { branchNameOf, treeScope } from './tree.js'
+import { serviceOf } from './dsh/capability.js'
+import { describeReport, installAgentTools } from './dsh/tools.js'
 
 const BINDING = 'agent.json'
 const ASK_TIMEOUT = 240000
@@ -1052,24 +1054,20 @@ export function createSessionAgents(host) {
   }
 
   function installScope(agentCtx, id, state) {
-    const tools = agentCtx.get('tools')
-    if (tools?.register) {
-      for (const definition of [
-        readTool(id, state),
-        applyTool(id, state),
-        updateTool(id),
-        materialListTool(id),
-        materialSearchTool(id),
-        materialReadTool(id),
-      ]) {
-        try {
-          tools.register(definition)
-        } catch (error) {
-          host.log?.('注册工具失败 ' + definition.name + ': ' + String(error?.message || error))
-        }
-      }
-    }
-    const prompt = agentCtx.get('systemPrompt')
+    // 工具挂到「这一条 Agent」上。0.2.x 走 tools.register；0.3.x 的注册表还没适配，
+    // 这里拿到的是「装上了几个」，没装全就记一条日志——不能像旧写法那样静默跳过
+    // （静默跳过的后果是 AI 一个工具都没有，界面上却一切正常）。见 dsh/tools.js。
+    const report = installAgentTools(agentCtx, [
+      readTool(id, state),
+      applyTool(id, state),
+      updateTool(id),
+      materialListTool(id),
+      materialSearchTool(id),
+      materialReadTool(id),
+    ])
+    if (report.installed < report.total) host.log?.('专属工具没挂全 — ' + describeReport(report))
+
+    const prompt = serviceOf(agentCtx, 'systemPrompt')
     if (prompt?.section) {
       try {
         // 放在 persona 之后、所有工具说明之前：身份最容易被记住的位置

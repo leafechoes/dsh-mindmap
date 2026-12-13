@@ -27,6 +27,7 @@ import { explainInstruction, learningInstruction, oneShotChatPrompt, oneShotExpl
 import { masteryStats } from '../client/learn.js'
 import { BRANCH_NAMES } from '../client/edges.js'
 import { normalizeDoc as normalizeDrawing } from '../client/draw/model.js'
+import { probeCtx, serviceOf, summarize } from './dsh/capability.js'
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DATA = join(PKG_ROOT, 'data')
@@ -59,6 +60,8 @@ export const inject = ['webServer']
 
 let queue = Promise.resolve()
 let HOST_CTX = null
+/** 启动时探测到的 DSH 能力（只读快照）。给日志、GET /api/dsh 和排障用。 */
+let DSH_CAPS = null
 function serial(fn) {
   const next = queue.then(fn, fn)
   queue = next.catch(() => {})
@@ -1127,7 +1130,7 @@ async function searchMaterialsSmart(id, materials, queries, options = {}) {
 async function expandQueryTerms(id, text) {
   const source = String(text || '').trim().slice(0, 200)
   if (!source) return []
-  const selection = HOST_CTX.get('agentDefaultModel')?.currentSelection?.() || {}
+  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
   try {
     const result = await countedStream(id, {
       provider: selection.provider,
@@ -1188,7 +1191,7 @@ async function startAudit(id) {
 
   const materials = await loadMaterials(id)
   const byId = new Map(cards.map((card) => [card.id, card]))
-  const selection = HOST_CTX.get('agentDefaultModel')?.currentSelection?.() || {}
+  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
   const effort = await lowestEffort(selection)
   const run = {
     runId: 'audit_' + Date.now().toString(36),
@@ -1359,7 +1362,7 @@ async function countedStream(id, options, onDelta, onThinking) {
 /** 取模型支持的最低推理档，避免把输出预算全花在思考上。 */
 async function lowestEffort(selection) {
   try {
-    const info = await HOST_CTX.get('llm')?.resolveModelInfo?.(selection.provider, selection.model)
+    const info = await serviceOf(HOST_CTX, 'llm')?.resolveModelInfo?.(selection.provider, selection.model)
     const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts) ? info.reasoning.efforts : []
     return efforts.length ? efforts[0].id : undefined
   } catch {
@@ -1437,7 +1440,7 @@ async function startQuiz(id, cardId) {
     .slice(0, 4)
   const found = await searchMaterialsSmart(id, materials, queries, { limit: 3, maxChars: QUIZ_MATERIAL_MAX, expand: true })
   const materialText = found.text
-  const selection = HOST_CTX.get('agentDefaultModel')?.currentSelection?.() || {}
+  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
   const effort = await lowestEffort(selection)
   const instruction = quizInstruction({
     docTitle: doc.title,
@@ -1605,7 +1608,7 @@ async function runChunkedBuild(id, run, store, options) {
   let edges = 0
   let done = 0
   let revision = ''
-  const attachments = HOST_CTX.get('attachments')
+  const attachments = serviceOf(HOST_CTX, 'attachments')
 
   for (let chapterIndex = 0; chapterIndex < capped.length; chapterIndex += 1) {
     const chapter = capped[chapterIndex]
@@ -1736,10 +1739,10 @@ async function runAgent(id, instruction) {
       const totalChars = readable.reduce((sum, item) => sum + item.text.length, 0)
 
       // 模型选择与推理档：小材料和分章走同一套
-      const selection = HOST_CTX.get('agentDefaultModel')?.currentSelection?.() || {}
+      const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
       let effort = undefined
       try {
-        const info = await HOST_CTX.get('llm')?.resolveModelInfo?.(selection.provider, selection.model)
+        const info = await serviceOf(HOST_CTX, 'llm')?.resolveModelInfo?.(selection.provider, selection.model)
         const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts) ? info.reasoning.efforts : []
         if (efforts.length) effort = efforts[0].id
       } catch {
@@ -1769,7 +1772,7 @@ async function runAgent(id, instruction) {
       const prompt = buildPrompt({ context, materials, instruction })
       store.log(run, '材料 ' + picked.length + ' 份 · 提示词 ' + prompt.length + ' 字 · 现有卡片 ' + context.cardCount)
 
-      const attachments = HOST_CTX.get('attachments')
+      const attachments = serviceOf(HOST_CTX, 'attachments')
       const content = [{ type: 'text', text: prompt }]
       if (attachments && figureImages.length) {
         for (const img of figureImages) {
@@ -2096,6 +2099,13 @@ async function handleApi(req, res) {
   const url = new URL(req.url || '/', 'http://127.0.0.1')
   const route = url.pathname.slice(API.length) || '/'
   const method = req.method || 'GET'
+
+  // 自查：这次运行的 DSH 到底提供了什么。换版本/进靶场时第一眼看这个，
+  // 比猜「是不是没热重载」快得多。
+  if (method === 'GET' && route === '/dsh') {
+    sendJson(res, { ok: true, summary: summarize(DSH_CAPS), caps: DSH_CAPS })
+    return
+  }
 
   if (method === 'GET' && route === '/maps') {
     sendJson(res, await listMaps())
@@ -2563,7 +2573,7 @@ async function oneShotExplain(id, card) {
       ],
     },
   ]
-  const selection = HOST_CTX.get('agentDefaultModel')?.currentSelection?.() || {}
+  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
   const result = await countedStream(id, {
     provider: selection.provider,
     model: selection.model,
@@ -2595,7 +2605,7 @@ async function oneShotChat(id, text) {
       ],
     },
   ]
-  const selection = HOST_CTX.get('agentDefaultModel')?.currentSelection?.() || {}
+  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
   const result = await countedStream(id, {
     provider: selection.provider,
     model: selection.model,
@@ -2651,6 +2661,10 @@ async function handleStatic(req, res) {
 export function apply(ctx) {
   ensureDirs().catch(() => {})
   HOST_CTX = ctx
+  // 能力快照：只读探测，不改行为。0.3.x 上工具注册会换实现，
+  // 那时代码要按「有什么」分支，不是按「版本号是几」分支（见 dsh/capability.js）。
+  DSH_CAPS = probeCtx(ctx)
+  logLine('DSH 能力 ' + summarize(DSH_CAPS))
   // 宿主服务起来之后，把已有会话补挂进各自的工作区（左侧列表分组）
   setTimeout(() => {
     repairWorkspacesOnBoot().catch(() => {})

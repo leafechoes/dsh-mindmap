@@ -38,9 +38,9 @@ function cmp(a, b) {
  * 用途是筛发布：1.1.0 支持 0.3 线，0.2 线的人不该被推上去。
  * 拿不到就返回 null —— 宁可不筛，也别拦着人家更新。
  */
-function runtimeLine(caps) {
-  if (caps?.tools?.register && !caps?.tools?.registry) return [0, 2]
-  if (caps?.tools?.registry && !caps?.tools?.register) return [0, 3]
+export function runtimeLine(caps) {
+  if (caps?.tools?.root === true) return [0, 3]
+  if (caps?.tools?.register === true) return [0, 2]
   return null
 }
 

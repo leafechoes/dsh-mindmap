@@ -1,6 +1,6 @@
 {
   "name": "dsh-mindmap",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "思维导图：把学习材料变成可编辑的知识图（黑底网格画布 / 卡片式知识树）",

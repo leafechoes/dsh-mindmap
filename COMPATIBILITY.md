@@ -1,8 +1,8 @@
 # DSH 版本适配
 
-> 目标版本：**v0.2.2-rc.5**、**v0.3.0-alpha.1**（同线后继 v0.3.0-rc.1，nightly 通道当前推的就是它）
+> 目标版本：**v0.2.1-rc.5**（本机现状）、**v0.2.2-rc.5**、**v0.3.0-rc.1**（nightly 通道当前推的就是它；0.3.0-alpha.1 是它的前身）
 > 支持策略：**一个包体**，运行时按「能力」探测分支——不是两个包体，也不按版本号分支
-> 最后更新：2026-12-13 16:19（本轮只做准备，未做 0.3.0 实跑验证）
+> 最后更新：2026-12-14 00:45（本机已升级到 0.3.0-rc.1 并**实跑通过**，见「v0.3.0-rc.1」那段）
 
 ---
 
@@ -67,21 +67,51 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 > 指南没写到的行为微调看不到，所以上生产前建议至少跑一遍易受外壳影响的 UI 脚本
 > （`verify-redesign` / `verify-symbols-ui` / `verify-mobile`）。
 
-### v0.3.0-alpha.1 —— 有真活儿
+### v0.3.0-rc.1 —— 2026-12-14 核过 npm 包 + 本机实跑（桌面版 0.3.0-rc.1）
 
-| 项 | 状态 | 说明 |
+方法：把 `@deepseek-ai/*@0.3.0-rc.1` 的包从 npm 拉下来（`npm pack`，`next` tag 就是 rc.1），
+读 `lib/types/*.d.ts`，与 `@0.2.1-rc.5` 的同名包逐项对比。
+结论：**本插件用到的宿主接口一个都没删**。旧结论「0.3 移除 `tools.register`」是**错的**——
+`dsh-tools@0.3.0-alpha.1` 和 `@0.3.0-rc.1` 的 `ToolsService` 都还有 `register(tool)`。
+
+| 项 | 状态 | 依据（0.3.0-rc.1） |
 |---|---|---|
-| `engines.dsh` | ✅ 已做 | `<0.4.0` |
-| 能力探测 | ✅ 已做 | `src/host/dsh/capability.js`，启动日志 + `GET /api/dsh` |
-| 工具注册 | ⏳ 待实现 | 0.3 移除 `tools.register`，改 `ToolRegistry` + `set(agent, names)`。已收敛到 `src/host/dsh/tools.js` 的 `registry` 分支，目前**如实报失败**而不是静默跳过 |
-| 会话 `ctx.agents.*` | ✅ 无需改 | 本插件用的就是 `create/resume`，正是 0.3 的目标接口 |
-| `systemPrompt.section` | ✅ 无需改 | 0.3 保留，只改了消费方累计语义 |
-| `llm.stream` | ⚠️ 待实测 | `purpose` 可选，本插件没传 |
-| `agentDefaultModel` / `attachments` / `llm` | ⚠️ 待实测 | 10 处调用已统一走 `serviceOf()`（会吞掉 0.3 统一化的服务访问异常） |
-| `dsh.client.inject` | 🚫 **先别动** | 0.3 推荐写 `<包名>/client`（`/client` 子路径是 0.2.3-alpha.2 才引入的）。0.2.1 上这个子路径**我没核实过**，而它直接决定客户端包能不能被解析——改错就是旧版立刻加载不了。等靶场实测再决定，别在这里猜 |
-| 客户端产物 | ⚠️ 待实测 | 现形是手写 `__ModuleLoader__.load({id, factory})`。官方说明新预设产物向下兼容（旧版只是不认 `meta`），所以**一套产物喂两代**大概率成立，但没实测 |
-| `shell.js` 选择器 | ⚠️ 待实测 | `[data-sidebar-mask]` / `[data-mobile-nav]`，0.3 调整过插槽 DOM 层级 |
-| Node | ⚠️ 环境 | 0.3 起最低 24.22.3；本机 24.22.1。只影响构建/测试，不影响运行时（DSH 自带 node） |
+| `engines.dsh` | ✅ 已做 | `<0.4.0`；`dsh-app-boot` 仍用 `semver.satisfies(..., {includePrerelease:true})` |
+| `ctx.get(name)` | ✅ 不动 | `@deepseek-ai/cordis@4.2.0` 仍把 reflect 的 `get` 混到 ctx 上（与 4.0.5 同） |
+| 工具注册 | ✅ 不动 | `ToolsService.register(tool)` 仍在；`ToolDefinition` / `ToolSchema` 契约没变，本插件六个工具早就带 `output{schema,render}`、`parameters` 仍是原生 JSON Schema |
+| 根注册表 | ✅ 无需改 | 0.3 新增 `setRoot()`，但插件走的「在 agentCtx 上 register = 只对这一条 Agent 可见」语义没变（0.3 的 `register` 也是注册进调用方 scope） |
+| 会话 `ctx.agents.*` | ✅ 不动 | `create({sessionId, agentOptions, meta:{cwd}, setup})`、`resume({resumeSessionId, agentOptions, setup})`、`get(id)` 字段一致 |
+| `systemPrompt.section` | ✅ 不动 | `order` 仍是 `number`；提示词里没有 `{{变量}}`，碰不到 0.3 的默认插值 |
+| `sessionTitle.rename` | ✅ 不动 | 同名同参 |
+| `agentDefaultModel.currentSelection` | ✅ 不动 | 同名同参 |
+| `attachments.saveImage` | ✅ 不动 | 服务名仍是 `attachments`（实现包换成 `dsh-attachment-local`），入参仍 `{data, mediaType, name}` |
+| `workspaceRegistry` | ✅ 不动 | 服务名与 `archiveSession(id, {stopActivity})` 都不变（实现包改成 `dsh-workspace`） |
+| `webServer.register` | ⚠️ **默认要鉴权（已改）** | 签名 `{kind, path, handler}` 不变，但 0.3 新增 `auth` 字段且**缺省 = `required`**：插件的三条路由原来是裸注册的，升级后 `/api/*` 与预览页一律 401（表现是「界面能开、数据一条不回来」）。已在三条 `register()` 上显式写 `auth: 'anonymous'`（0.2.x 的 `register()` 只读 kind/path/handler，多出的字段被忽略）。注意这是把路由恢复成 0.2 的「本机不鉴权」——如果哪天用 dsh-pocket 之类把端口暴露到局域网，这几条路径会跟着暴露 |
+| `llm.stream` | ✅ 不动 | `purpose` 仍可选，本插件没传 |
+| `pluginManager` 自更新 | ⚠️ 升级后自动换档 | 0.2.1 只有 `installBundle`；0.3 有 `updateBundle(name, version)`，插件的三档逻辑会自己走官方那条 |
+| 客户端产物 | ✅ 不动 | `__ModuleLoader__.load({id, factory})` 仍是 0.3 的加载形态；`dsh.client.immediately` / `inject` / `external` 都还认（`dsh-client-modules` 两代同时读 `inject` 与 `external`）；`__DSH_BOOT__` 仍在 |
+| 包补丁 | ✅ 不动 | `cordis.patch.yml` 的 `insert:` 在 0.3 的补丁方言里仍有效 |
+| **`agent/request` 语义** | ✅ **0.3 变了，已改并实跑** | 0.3 的 `agent/request` 仍存在，但变成「提出配置」并**校验**：返回值里 provider/model 或 reasoningEffort 与 step 已定选择不一致就**直接抛错**（`… use agent.model.select() before step preparation`）。0.3 同时新增 `agent.model.select()`（`AgentModel`，自带 `model/selection` 去重写入）。插件已按能力分叉：`agent.model.select` 在就调它、`agent/request` 只放行不改；0.2.x 仍用请求覆盖。**2026-12-14 实跑验过**：切 effort 后 `model/selection` 与 `request/header` 都是新值，无冲突报错 |
+| 客户端 DOM / 插槽 | ⚠️ 待实测 | `shell.js` 依赖 `[data-sidebar-mask]` / `[data-mobile-nav]`，0.3 调整过插槽 DOM 层级；只能升级后看 |
+| Node | ⚠️ 环境 | 0.3 起最低 24.22.3，本机 24.22.1。只影响构建 / UI 测试，不影响运行时（DSH 自带 node） |
+
+**2026-12-14 本机实跑（升级到 0.3.0-rc.1 之后）**：以下都实测通过，不再是「待验证」——
+
+| 验的什么 | 怎么验的 | 结果 |
+|---|---|---|
+| 插件加载 / 能力探测 | 启动日志 | `runtime=0.3.0-rc.1 tools=register+root(0.3.x) systemPrompt=section agents=create/resume/get` |
+| 宿主热重载 | `plugin_manager set_plugin` 关再开 | `application: applied`，日志里出现新的一行能力探测 |
+| 接口可达 | `GET /dsh-mindmap/api/dsh`、`/api/maps` | 200（改 `auth` 之前是 401/404） |
+| 真会话 Agent（新建/恢复） | `POST /api/agent/chat` | 成功；会话是**恢复**的旧会话（`turns` 9 → 10），说明 0.2.1 的会话日志 0.3 能读 |
+| 六个专属工具 | 同上 + 会话日志的 `request/header` | 全部在请求里（`mindmap_read/apply/update`、`material_list/search/read`），且这一轮真调了 `mindmap_read` |
+| 工作区挂载 | 图的 `mindmap/agent.json` | `workspaceId` 正常写入，`lastOkAt` 刷新、无 `lastError` |
+| 模型切换走 `agent.model.select()` | `POST /api/model/config` 把 effort 由 high 改 max，再发一轮 | `applied:true`；会话日志有 `model/selection{…reasoningEffort:"max"}`，其后的 `request/header` 也是 `max`；没有 0.3 的「proposed … after step preparation fixed」报错 |
+
+仍只有两处没实跑：**客户端窄屏/DOM**（`shell.js` 的 `[data-sidebar-mask]` / `[data-mobile-nav]`）与 **`agent/error` 钩子**。
+
+> 旧版表格里「工具注册 ⏳ 待实现 / 0.3 挂着 ToolRegistry 等适配」那一条，基于 0.3.0-alpha.1 的
+> 升级指南描述的中间设计，与实际包不符：**rc.1 不需要为工具注册写新分支**。
+> 兜底分支（只剩 `get/getAll` 时如实报「没装上」）留着，代价是 0 行，收益是将来真被删时能查。
 
 ---
 
@@ -120,13 +150,39 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 Invoke-RestMethod "http://127.0.0.1:<端口>/dsh-mindmap/api/dsh" | ConvertTo-Json -Depth 6
 ```
 
-启动日志里也会有一行：`[dsh-mindmap] DSH 能力 runtime=… tools=register(0.2.x) …`
+启动日志里也会有一行：`[dsh-mindmap] DSH 能力 runtime=… tools=register+root(0.3.x) …`
 
 判据：
 
-- `tools.register: true` → 0.2 线，工具能挂上；
-- `tools.registry: true` 且 `register: false` → 0.3 线，**当前会挂不上**（日志会写「专属工具没挂全」）；
+- `tools.register: true` 且 `tools.root: true` → **0.3 线**，工具照常挂（注册进该 Agent 自己的 scope）；
+- `tools.register: true` 且 `root: false` → **0.2.x 线**；
+- `register: false` → 这个宿主的 tools 只剩 `get/getAll`，工具挂不上（日志会写「专属工具没挂全」）；
 - `runtime` 只作显示，**不要**拿它做分支判断。
+
+---
+
+## 本机从 0.2.1-rc.5 升到 0.3.0-rc.1（2026-12-14 已完成）
+
+升级前做过的事（留档，换机器时照做）：
+
+```powershell
+# 1) 用户数据打包（唯一不可逆的东西）；升级不改 data/ 结构，但先备份
+#    备份落在 D:\DSH-Data\workspace\导图\升级备份\dsh-mindmap-data-<时间戳>.zip
+# 2) engines.dsh 已是 >=0.2.1-rc.5 <0.4.0，放行 0.3.0-rc.1，不用改
+# 3) node tools/build.mjs 绿（升级不依赖这一步，但保证 lib/ 与 src/ 同步）
+```
+
+升级后按顺序看四件事（本机这四条都过了；换机器/下次升级照跑一遍）：
+
+1. `GET /dsh-mindmap/api/dsh` → 期望 `tools.root: true`、`tools.register: true`；
+2. 启动日志那一行 → `tools=register+root(0.3.x)`；
+3. 发一句需要读卡的话（图库里点开任一张图，或 `POST /api/agent/chat`）→ 看 Agent 是否真调了 `mindmap_*` 工具（这是工具可见性的唯一实证）；
+4. 换一次模型/思考等级再提问 → 期望**立刻生效**（0.3 走 `agent.model.select()`）；没生效先看日志里有没有「写模型选择失败」，再解压会话日志看 `model/selection` 与 `request/header` 对不对。
+
+> 0.3 起会话日志是 **zstd** 压缩的（`session.v4.jsonl.zstd`），`Select-String` 直接读会是空的；
+> 要查得先解压：`node -e "process.stdout.write(require('node:zlib').zstdDecompressSync(require('node:fs').readFileSync(process.argv[1])))" <文件>`。
+
+回退：卸载后装回 0.2.x 的包（同路径换版本号），`data/` 用备份覆盖回去即可。
 
 ---
 
@@ -140,7 +196,7 @@ Copy-Item D:\DSH-Data\plugins\dsh-mindmap D:\DSH-Data\plugins\dsh-mindmap-030 -R
 #    $env:DSH_HOME = "D:\DSH-Data\.dsh-030"
 #    profile 里 dsh-mindmap 指向 dsh-mindmap-030
 
-# 3) 进靶场先看自查接口与启动日志，把真实报错记下来，再改 registry 分支
+# 3) 进靶场先看自查接口与启动日志，把真实报错记下来
 ```
 
 安装包：`https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.1-win-x64.exe`

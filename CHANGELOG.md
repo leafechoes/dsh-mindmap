@@ -1,5 +1,19 @@
 # 变更记录
 
+## 1.0.3 — 2026-12-14
+
+### DSH 0.3.0-rc.1 适配
+
+- **路由鉴权**：DSH 0.3 给 `webServer` 路由加了 `auth` 字段，且**缺省 = `required`**。插件原来裸注册的三条路由（`/dsh-mindmap/preview`、`/api`、静态资源）在 0.3 上一律 401 —— 表现是「界面能开、数据一条不回来」，验收预览页与 `tools/verify-*.mjs` 也一起废。现在三条路由显式写 `auth: 'anonymous'`；0.2.x 的 `register()` 只读 `kind` / `path` / `handler`，多出的字段被忽略，所以一套代码喂两代。
+- **模型切换**：0.3 的 `agent/request` 从「返回即用」改成「提出配置并**校验**」——返回值里改了 provider / model 或 reasoningEffort 就**直接抛错**（`… use agent.model.select() before step preparation`）；0.3 同时新增 `agent.model.select()`。插件改成按能力分叉：有 `agent.model.select` 就调它（由它写 `model/selection`），`agent/request` 只放行不改；0.2.x 仍用原来的请求覆盖。
+- **工具注册**：核对 `dsh-tools@0.3.0-alpha.1` / `@0.3.0-rc.1` 的实际类型后确认 `ToolsService.register(tool)` **没有被移除**（之前的兼容说明写错了）；六个专属工具在 0.3 上照常挂载，`parameters` / `output` 契约也没变。
+- **运行时版本**：`runtimeVersion()` 改从 `process.resourcesPath/app.asar/...` 读清单（桌面版把 DSH 压在 asar 里，插件自己的 `require.resolve` 看不见），日志与 `GET /api/dsh` 不再显示 `runtime=?`。
+- **能力探测**：新增 `tools.root`（= 0.3 才有的 `setRoot`），`summarize()` 能区分 `register(0.2.x)` 与 `register+root(0.3.x)`。
+
+实测（桌面版 0.3.0-rc.1）：插件加载、宿主热重载（`plugin_manager` 关再开）、`GET /api/dsh` 200、真会话新建与**恢复 0.2.1 时期的旧会话**、六个工具都进请求且实际调用了 `mindmap_read`、`workspaceId` 正常写入、切换思考等级后 `model/selection` 与 `request/header` 都是新值且无冲突报错。逐项状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+
+已知未验：客户端窄屏 DOM（`shell.js` 的 `[data-sidebar-mask]` / `[data-mobile-nav]`）与 `agent/error` 钩子；`auth: 'anonymous'` 恢复的是 0.2 的「本机不鉴权」，将来把端口暴露到局域网前要重新评估。
+
 ## 1.0.2 — 2026-12-13
 
 ### 模型与思考等级（AI 面板）

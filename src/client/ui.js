@@ -149,6 +149,29 @@ export function Icon({ name, size = 16, color = 'currentColor' }) {
     ),
     gallery: h('path', { d: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z' }),
     folder: h('path', { d: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z' }),
+    /* 导图库：文件夹相关（folder 上面已有，这里补这一版界面要用的几颗） */
+    folderOpen: h(
+      React.Fragment,
+      null,
+      h('path', { d: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v2H3z' }),
+      h('path', { d: 'M3 11h18l-2 8a2 2 0 01-2 1.6H5.6A2 2 0 013.6 19z' }),
+    ),
+    folderPlus: h(
+      React.Fragment,
+      null,
+      h('path', { d: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z' }),
+      h('path', { d: 'M12 11v6M9 14h6' }),
+    ),
+    moveTo: h(
+      React.Fragment,
+      null,
+      h('path', { d: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z' }),
+      h('path', { d: 'M9 13h7M13.5 10.5L16 13l-2.5 2.5' }),
+    ),
+    rows: h('path', { d: 'M4 6h16M4 12h16M4 18h16' }),
+    home: h('path', { d: 'M4 11l8-7 8 7M6 9.5V20h12V9.5' }),
+    clock: h(React.Fragment, null, h('circle', { cx: 12, cy: 12, r: 8.4 }), h('path', { d: 'M12 7.6V12l3 2' })),
+    restore: h(React.Fragment, null, h('path', { d: 'M3.6 12a8.4 8.4 0 1 0 2.5-6L3.6 8.5' }), h('path', { d: 'M3.4 3.6v5h5' })),
     download: h('path', { d: 'M12 4v11m0 0l-4-4m4 4l4-4M4 20h16' }),
     bookmark: h('path', { d: 'M6 3h12v18l-6-4-6 4z' }),
   }

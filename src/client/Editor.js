@@ -140,10 +140,10 @@ function MapSearch({ theme, textColor, floating, query, onChange, hits, onPick }
 
 /**
  * 顶栏里「外观」和「导出」之间那颗排版按钮：主键按「当前样式」重排整张图；
- * 右边的小三角拉开面板 —— 上面是五种排版（图标），下面「连线」是曲线 / 折线二选一
- * （选了哪个，整张图的主干和支线都统一成那个家族）。
+ * 右边的小三角拉开面板 —— 上面是五种排版（图标），下面是「连线」曲线 / 折线
+ * 和「自动」开关（自动排版开着时，主键本身变成这个开关的快切：点一下就关）。
  */
-function LayoutPicker({ styleId, edgeStyle, open, onToggle, onClose, onApply, onEdgeStyle, theme, textColor }) {
+function LayoutPicker({ styleId, edgeStyle, autoOn, open, onToggle, onClose, onApply, onEdgeStyle, onAutoToggle, theme, textColor }) {
   const rootRef = React.useRef(null)
   React.useEffect(() => {
     if (!open) return undefined
@@ -181,16 +181,26 @@ function LayoutPicker({ styleId, edgeStyle, open, onToggle, onClose, onApply, on
           alignItems: 'stretch',
           height: 30,
           borderRadius: 8,
-          border: '1px solid ' + (open ? theme.accent + '99' : textColor + '26'),
-          background: open ? theme.accent + '16' : 'transparent',
+          border: '1px solid ' + (autoOn ? theme.accent + 'aa' : open ? theme.accent + '99' : textColor + '26'),
+          background: autoOn ? theme.accent + '14' : open ? theme.accent + '16' : 'transparent',
           overflow: 'hidden',
         },
       },
       h(
         'button',
-        { type: 'button', 'data-mm-layout-apply': styleId, title: '按「' + current.name + '」重排整张图', onClick: () => onApply(styleId), style: button },
-        h(Icon, { name: LAYOUT_ICONS[styleId] || 'layoutRight', size: 15, color: textColor }),
-        h('span', null, '排版'),
+        {
+          type: 'button',
+          'data-mm-layout-apply': styleId,
+          // 自动排版开着时，主键就是它的快切开关（关掉后变回「排版」＝只排这一次）
+          'data-mm-auto-toggle': autoOn ? '1' : '0',
+          title: autoOn
+            ? '自动排版：开 · 点一下关闭（收起/展开、新建/删除后自动重排）'
+            : '按「' + current.name + '」重排整张图（只排这一次）',
+          onClick: () => (autoOn && onAutoToggle ? onAutoToggle(false) : onApply(styleId)),
+          style: { ...button, background: autoOn ? theme.accent + '26' : 'transparent', color: autoOn ? theme.accent : textColor },
+        },
+        h(Icon, { name: autoOn ? 'refresh' : LAYOUT_ICONS[styleId] || 'layoutRight', size: 15, color: autoOn ? theme.accent : textColor }),
+        h('span', null, autoOn ? '自动' : '排版'),
       ),
       h(
         'button',
@@ -297,6 +307,62 @@ function LayoutPicker({ styleId, edgeStyle, open, onToggle, onClose, onApply, on
               ),
             ),
           ),
+          // 分隔线 + 自动排版开关：开着时收起/展开、新建/删除都会自动重排
+          h('div', { key: 'auto-sep', style: { height: 1, margin: '2px 2px 0', background: 'rgba(127,127,140,.24)' } }),
+          h(
+            'button',
+            {
+              key: 'auto',
+              type: 'button',
+              'data-mm-auto-layout': autoOn ? '1' : '0',
+              title: autoOn ? '自动排版：开（收起/展开、新建/删除后自动重排）' : '自动排版：关（点一下打开）',
+              'aria-label': '自动排版开关',
+              'aria-pressed': autoOn ? 'true' : 'false',
+              onClick: () => onAutoToggle && onAutoToggle(!autoOn),
+              style: {
+                height: 30,
+                padding: 0,
+                borderRadius: 7,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 4,
+                border: '1px solid ' + (autoOn ? theme.accent + 'aa' : 'rgba(127,127,140,.24)'),
+                background: autoOn ? theme.accent + '24' : 'transparent',
+                color: autoOn ? theme.accent : '#c7cad3',
+                font: 'inherit',
+                fontSize: 11,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              },
+            },
+            h('span', null, '自动'),
+            // 小开关：胶囊 + 滑块（面板只有 56px 宽，做不成带标签的开关）
+            h(
+              'span',
+              {
+                style: {
+                  width: 16,
+                  height: 9,
+                  borderRadius: 5,
+                  display: 'inline-block',
+                  position: 'relative',
+                  background: autoOn ? theme.accent : 'rgba(127,127,140,.55)',
+                },
+              },
+              h('span', {
+                style: {
+                  position: 'absolute',
+                  top: 1,
+                  left: autoOn ? 8 : 1,
+                  width: 7,
+                  height: 7,
+                  borderRadius: 4,
+                  background: autoOn ? '#101114' : '#e8e9ee',
+                },
+              }),
+            ),
+          ),
         )
       : null,
   )
@@ -362,6 +428,8 @@ export default function Editor({ id, onBack, onMissing }) {
   const pendingLocal = React.useRef(false)
   const sizesRef = React.useRef(sizes)
   sizesRef.current = sizes
+  // 卸载前的补存（实体在 doSave 后面才定义；上面的 effect 只在卸载时读它）
+  const flushRef = React.useRef(() => {})
 
   React.useEffect(() => {
     let alive = true
@@ -392,7 +460,16 @@ export default function Editor({ id, onBack, onMissing }) {
     }
   }, [id])
 
-  React.useEffect(() => () => clearTimeout(timer.current), [])
+  React.useEffect(
+    () => () => {
+      clearTimeout(timer.current)
+      // 防抖里还压着一次没落盘就卸载了：先把它送出去再走。
+      // 「收起 / 展开一张卡」是点一下就结束的动作，用户常常 650ms 内就点「返回」——
+      // 以前这里只有 clearTimeout，于是回到图库再打开，那张卡又是展开着的（看着像没记住）。
+      flushRef.current()
+    },
+    [],
+  )
 
   /**
    * 顶栏的 AI 用量：25 秒对一次就行（它是个账本，不是进度条）。
@@ -619,6 +696,20 @@ export default function Editor({ id, onBack, onMissing }) {
       doSave()
     }, 650)
   }, [doSave])
+
+  // 卸载时的那次补存（上面 effect 的清理函数调它）。正在存的那一次已经抓了旧内容，
+  // 所以等它落地再补一次；最多补 3 次，别在「保存一直失败」时原地死循环。
+  flushRef.current = () => {
+    const attempt = (left) => {
+      if (left <= 0 || !pendingLocal.current) return
+      if (saving.current) {
+        setTimeout(() => attempt(left - 1), 150)
+        return
+      }
+      doSave()
+    }
+    attempt(3)
+  }
 
   // 手机上「锁屏 / 切走 / 从后台划掉」不一定还给你 650ms 的防抖时间，
   // 所以页面一藏起来就先落盘。桌面端同样受益（关窗口前不再丢最后一次编辑）。
@@ -858,6 +949,8 @@ export default function Editor({ id, onBack, onMissing }) {
   // 按当前（或指定）样式重排整张图：位置写进卡片、样式记进 settings，撤销能退回去
   const applyLayout = (styleId) => {
     const next = layoutStyleOf({ layoutStyle: styleId })
+    // 排之前先问画布「正中间是哪张卡」（含它此刻的坐标），排完按它的位移把画面追回去
+    const anchor = canvasApi.current?.takeAnchor?.()
     const pos = layoutCards(next, doc.cards || [], doc.edges || [], sizes)
     if (!pos.size) return
     mutate((draft) => {
@@ -871,12 +964,9 @@ export default function Editor({ id, onBack, onMissing }) {
     })
     setSelection(new Set())
     setLayoutOpen(false)
-    // 换样式后整张图可能已经跑出视野：等新坐标渲染完，再按整图适配一次
-    // 环形放射天生占地方，允许缩得更小一点，先把整个圆看全
-    setTimeout(() => {
-      const api = canvasApi.current
-      if (api && api.fit) api.fit({ minZoom: next === 'radial' ? 0.15 : 0.35 })
-    }, 80)
+    // 不 fit：缩放一变整张图就「跳」一下。只把排版前正中间那张卡平移回原来的屏幕位置，
+    // 缩放、环形放射的占比都保持你此刻看到的样子。
+    if (anchor) setTimeout(() => canvasApi.current?.trackTo?.(anchor), 80)
   }
 
   const runExport = async (kind) => {
@@ -931,6 +1021,36 @@ export default function Editor({ id, onBack, onMissing }) {
   const legendOn = doc.settings?.legendVisible !== false
   const currentLayout = layoutStyleOf(doc.settings)
   const currentEdge = edgeStyleOf(doc.settings)
+  // 自动排版开关（存在导图里，退出再进也记得）。关着时「排版」只排这一次；
+  // 开着时收起展开、新建删除都由 Canvas 在动作完成后重排（见 Canvas 的 autoRef）。
+  const autoLayoutOn = Boolean(doc.settings && doc.settings.autoLayoutOn)
+  const toggleAutoLayout = (on) => {
+    const next = on === undefined ? !autoLayoutOn : Boolean(on)
+    if (!next) {
+      // 关：只改开关，卡片一个字节都不动（手已经摆好的位置不能被「关掉」这件事洗一遍）
+      mutate((draft) => {
+        draft.settings = { ...(draft.settings || {}), autoLayoutOn: false }
+      })
+      canvasApi.current?.flash?.('自动排版：关（「排版」只排这一次）')
+      return
+    }
+    // 开：先按当前样式排一次，让「打开」这一刻就有个排好的样子；之后交给 Canvas
+    const style = currentLayout
+    const anchor = canvasApi.current?.takeAnchor?.()
+    const pos = layoutCards(style, doc.cards || [], doc.edges || [], sizes)
+    mutate((draft) => {
+      for (const card of draft.cards) {
+        const p = pos.get(card.id)
+        if (!p) continue
+        card.x = p.x
+        card.y = p.y
+      }
+      draft.settings = { ...(draft.settings || {}), autoLayoutOn: true, layoutStyle: style }
+    })
+    canvasApi.current?.flash?.('自动排版：开（收起/展开、新建/删除后自动重排）')
+    // 和手动排版一样：不缩放，只把排版前正中间那张卡追回原来的屏幕位置
+    if (anchor) setTimeout(() => canvasApi.current?.trackTo?.(anchor), 80)
+  }
   // 连线样式只改 settings，不动卡片；整张图的主干 + 支线会一起换家族
   const setEdgeStyle = (id) => {
     const next = edgeStyleOf({ edgeStyle: id })
@@ -1052,7 +1172,7 @@ export default function Editor({ id, onBack, onMissing }) {
         setMoreOpen(false)
         setLayoutOpen(true)
       },
-      { hint: LAYOUT_STYLES.find((s) => s.id === currentLayout)?.name || '' },
+      { hint: (LAYOUT_STYLES.find((s) => s.id === currentLayout)?.name || '') + (autoLayoutOn ? ' · 自动' : '') },
     ),
     sheetRow(
       'export',
@@ -1229,11 +1349,13 @@ export default function Editor({ id, onBack, onMissing }) {
               key: 'layout',
               styleId: currentLayout,
               edgeStyle: currentEdge,
+              autoOn: autoLayoutOn,
               open: layoutOpen,
               onToggle: () => setLayoutOpen((v) => !v),
               onClose: () => setLayoutOpen(false),
               onApply: applyLayout,
               onEdgeStyle: setEdgeStyle,
+              onAutoToggle: toggleAutoLayout,
               theme,
               textColor,
             }),
@@ -1306,6 +1428,48 @@ export default function Editor({ id, onBack, onMissing }) {
                     },
                     s.name,
                   )
+                }),
+              ),
+            ),
+            h('div', { key: 'auto-sep', style: { height: 1, background: 'rgba(127,127,140,.22)', margin: '6px 4px' } }),
+            h(
+              'div',
+              { key: 'auto-row', 'data-mm-auto-layout': autoLayoutOn ? '1' : '0', style: { display: 'flex', alignItems: 'center', gap: 10, minHeight: 52, padding: '0 6px' } },
+              h(
+                'div',
+                { style: { display: 'grid', gap: 2 } },
+                h('span', { style: { fontSize: 14, color: autoLayoutOn ? theme.accent : '#e8e9ee' } }, '自动排版'),
+                h('span', { style: { fontSize: 11.5, color: '#8b90a0' } }, '收起展开、新建删除后自动重排'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  title: autoLayoutOn ? '点一下关闭自动排版' : '点一下打开自动排版',
+                  'aria-pressed': autoLayoutOn ? 'true' : 'false',
+                  onClick: () => toggleAutoLayout(!autoLayoutOn),
+                  style: {
+                    marginLeft: 'auto',
+                    width: 46,
+                    height: 26,
+                    borderRadius: 13,
+                    border: '1px solid ' + (autoLayoutOn ? theme.accent : 'rgba(127,127,140,.4)'),
+                    background: autoLayoutOn ? theme.accent + '2e' : 'rgba(127,127,140,.16)',
+                    position: 'relative',
+                    cursor: 'pointer',
+                    padding: 0,
+                  },
+                },
+                h('span', {
+                  style: {
+                    position: 'absolute',
+                    top: 3,
+                    left: autoLayoutOn ? 23 : 3,
+                    width: 18,
+                    height: 18,
+                    borderRadius: 9,
+                    background: autoLayoutOn ? theme.accent : '#c7cad3',
+                  },
                 }),
               ),
             ),

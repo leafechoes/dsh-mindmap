@@ -144,6 +144,31 @@ export default function Canvas(props) {
       /* 忽略 */
     }
   }, [viewKey, view])
+  /**
+   * 空图引导（「跟 Agent 说个主题 / 导入材料 / 看快捷键」三颗按钮）只在**刚建好、还没动过**的图上出现：
+   * 画布被拖过一次（含「排版」、自动排版、AI 建图后那次自动排版把画面带走）就收掉，之后这张图不再弹。
+   * 和视角一样属于「这台设备 + 这张图」，存 localStorage，不进导图文件。
+   */
+  const guideKey = 'dsh-mindmap:guideDone:' + doc.id
+  const [guideDone, setGuideDone] = React.useState(() => {
+    try {
+      return window.localStorage.getItem(guideKey) === '1'
+    } catch {
+      return false
+    }
+  })
+  const guideDoneRef = React.useRef(guideDone)
+  /** 画布动过（平移 / 缩放 / 排版）：收掉空图那三颗入口，并记住这张图已经开过工。 */
+  const markCanvasMoved = React.useCallback(() => {
+    if (guideDoneRef.current) return
+    guideDoneRef.current = true
+    setGuideDone(true)
+    try {
+      window.localStorage.setItem(guideKey, '1')
+    } catch {
+      /* localStorage 不可用就只记在这一次会话里 */
+    }
+  }, [guideKey])
   const [menu, setMenu] = React.useState(null)
   const [edgeMenu, setEdgeMenu] = React.useState(null)
   const [linking, setLinking] = React.useState(null)
@@ -372,6 +397,29 @@ export default function Canvas(props) {
     [sizes, pathBase, pathMoved],
   )
 
+  /**
+   * 选中卡片的包围盒（世界坐标，多选才有）。它是「整块拖动」的抓手：
+   * 框选完以后按在框里任意位置（哪怕落在空白上）都能把这一批一起挪。
+   */
+  const selectionBox = React.useMemo(() => {
+    if (selection.size < 2) return null
+    let x0 = Infinity
+    let y0 = Infinity
+    let x1 = -Infinity
+    let y1 = -Infinity
+    for (const id of selection) {
+      const card = cardsById.get(id)
+      if (!card || !shown.has(id)) continue
+      const r = rectOf(card)
+      if (r.x < x0) x0 = r.x
+      if (r.y < y0) y0 = r.y
+      if (r.x + r.w > x1) x1 = r.x + r.w
+      if (r.y + r.h > y1) y1 = r.y + r.h
+    }
+    if (!Number.isFinite(x0) || x1 - x0 <= 0 || y1 - y0 <= 0) return null
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+  }, [selection, cardsById, shown, rectOf])
+
   const applyMode = (next) => {
     setLearnMode(next)
     // 不再强制回第 1 站：当前卡在新档位里还看得见就留在原处（看不见时 indexOf 自然落回 0）
@@ -423,12 +471,129 @@ export default function Canvas(props) {
     flashTimer.current = setTimeout(() => setFlash(null), 2400)
   }
   React.useEffect(() => () => clearTimeout(flashTimer.current), [])
-  // 「视图」是就地展开（跟按钮同一行），不是浮层：不用「点外面关」——点卡片查看效果时
-  // 不该把它收起来。收起靠再点一次「视图」或 Esc。
+  /* ------------------------------------------------------------ 自动排版 */
+
+  // 开关存在导图里（`doc.settings.autoLayoutOn`，退出再进也记得）。
+  //   关（默认）：「排版」只排这一次 —— 之后新建 / 删除 / 收起展开都不许动位置，
+  //               手摆的就是手摆的。
+  //   开：上面这些**结构性改动**做完就自动重排；新建、删除要等退出编辑模式再排，
+  //       免得把正在打字的卡片从光标底下挪走。
+  // 走 ref 而不是直接读 doc：下面几个 useCallback 依赖很少，直接读会读到旧闭包。
+  const autoRef = React.useRef(false)
+  autoRef.current = Boolean(doc.settings && doc.settings.autoLayoutOn) && !(pathOn && pathOnly)
+  const autoSizesRef = React.useRef(sizes)
+  autoSizesRef.current = sizes
+  /** 按当前样式把 draft 里每张卡的坐标重排一遍（收起的分支不占位，由 layouts.js 负责）。 */
+  const reflowDraft = (draft) => {
+    const pos = layoutCards(layoutStyleOf(draft.settings), draft.cards, draft.edges || [], autoSizesRef.current)
+    for (const card of draft.cards) {
+      const p = pos.get(card.id)
+      if (!p) continue
+      card.x = Math.round(p.x)
+      card.y = Math.round(p.y)
+    }
+  }
+  /** 自动排版开着就顺手重排：给「操作一完成就能排」的动作（收起 / 展开 / 删除 / 复制）用。 */
+  const reflowIfAuto = (draft) => {
+    if (autoRef.current) reflowDraft(draft)
+  }
+  // 新建的卡等「退出编辑」再排（边打字边重排，卡片会从光标底下跑掉）；
+  // 图片 / 绘图这类不进入编辑模式的新卡，等它量出真实尺寸再排。
+  const pendingEditRef = React.useRef(null)
+  const pendingMeasureRef = React.useRef(null)
+  const centerRef = React.useRef(() => {})
+
+  /**
+   * 「排版别把画面甩出去」：先记住**画面正中那张卡**（还有它此刻的坐标），
+   * 排完再按它的位移把视野平移回去——那张卡就还在原来的屏幕上，
+   * 只改平移、**缩放一律不动**（以前排完会 fit 一次，缩放跟着跳）。
+   * 返回 null = 视野里一张卡都没有（空图），那就不动视野。
+   */
+  const viewAnchorRef = React.useRef(() => null)
+  viewAnchorRef.current = () => {
+    const host = hostRef.current
+    if (!host) return null
+    const v = viewState.current
+    const cx = (host.clientWidth || 900) / 2
+    const cy = (host.clientHeight || 600) / 2
+    let best = null
+    let bestD = Infinity
+    for (const card of doc.cards || []) {
+      if (!shown.has(card.id)) continue
+      const r = rectOf(card)
+      // 卡片在屏幕上的矩形：画布用 transform 平移 + 缩放，这里按同一套换算
+      const x0 = r.x * v.zoom + v.x
+      const y0 = r.y * v.zoom + v.y
+      const dx = Math.max(x0 - cx, 0, cx - (x0 + r.w * v.zoom))
+      const dy = Math.max(y0 - cy, 0, cy - (y0 + r.h * v.zoom))
+      const d = Math.hypot(dx, dy)
+      if (d < bestD) {
+        bestD = d
+        best = { id: card.id, x: r.x, y: r.y }
+      }
+    }
+    return best
+  }
+  /** 把锚点那张卡放回排版前的屏幕位置（只平移）。它被收起 / 删掉时就不动视野。 */
+  const trackCard = React.useCallback((anchor) => {
+    const host = hostRef.current
+    if (!host || !anchor) return
+    const card = (doc.cards || []).find((c) => c.id === anchor.id)
+    // 收起会把那张卡藏起来：它现在停在「停车位」上，追过去等于把视野甩到图外，不如不动
+    if (!card || !shown.has(card.id)) return
+    // 走到这儿就是「排版把画面带走」：手动排版、自动排版、AI 建图后的那次自动排版。
+    // 哪怕最后 dx/dy 是 0（排完正好没挪），也算画布动过一次 —— 空图引导该收了
+    markCanvasMoved()
+    const v = viewState.current
+    const now = rectOf(card)
+    const dx = (now.x - anchor.x) * v.zoom
+    const dy = (now.y - anchor.y) * v.zoom
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return
+    setView({ x: v.x - dx, y: v.y - dy, zoom: v.zoom })
+  }, [doc.cards, rectOf, shown])
+  const trackRef = React.useRef(() => {})
+  trackRef.current = trackCard
+
+  /**
+   * 自动排版开着时的一次结构性改动：记下锚点 → 改数据（里面顺手重排）→ 排完追回去。
+   * 开关关着就没有重排，视野本来也不该动。
+   */
+  const mutateWithTracking = (fn, opts) => {
+    const anchor = autoRef.current ? viewAnchorRef.current() : null
+    mutate(fn, opts)
+    if (anchor) setTimeout(() => trackRef.current(anchor), 80)
+  }
+
+  React.useEffect(() => {
+    if (editingId) return
+    const pending = pendingEditRef.current
+    if (!pending) return
+    pendingEditRef.current = null
+    // 空卡在退出编辑时会被 commitEdit 收走：这张卡没了，也就没有「新建」这回事
+    if (!autoRef.current || !cardsById.has(pending.id)) return
+    // 自动重排不进撤销栈：Ctrl+Z 该退的是「新建了这张卡」本身，而不是先退一次坐标
+    mutate((draft) => reflowDraft(draft), { history: false })
+    // 等新坐标渲染完再居中（centerRef 每帧都指向最新的 centerCard）
+    setTimeout(() => centerRef.current(pending.id), 80)
+  }, [editingId])
+  React.useEffect(() => {
+    const id = pendingMeasureRef.current
+    if (!id || !sizes.has(id)) return
+    pendingMeasureRef.current = null
+    if (!autoRef.current) return
+    mutate((draft) => reflowDraft(draft), { history: false })
+    setTimeout(() => centerRef.current(id), 80)
+  }, [sizes])
+
+  // 收起 / 展开：只改这一张卡的 collapsed —— 排不排版看自动开关，
+  // 收起的那棵子树由 layouts.js 从排版树里摘掉，所以「收起就不留位置、
+  // 展开又把位置要回来」是同一条规矩的两面。
   const toggleCollapse = (id) => {
-    mutate((draft) => {
+    mutateWithTracking((draft) => {
       const card = draft.cards.find((c) => c.id === id)
-      if (card) card.collapsed = !card.collapsed
+      if (!card) return
+      card.collapsed = !card.collapsed
+      reflowIfAuto(draft)
     })
   }
   const revealCard = (id) => {
@@ -772,6 +937,8 @@ export default function Canvas(props) {
         })
         setSelection(new Set([id]))
         setEditingId(null)
+        // 绘图卡也是「新建」：还没被量过，等量完再重排 + 居中（自动排版开着时）
+        if (autoRef.current) pendingMeasureRef.current = id
         return id
       },
       // 搜索框在顶栏（Editor 那一层），它只需要「把这张卡居中」这一个能力；
@@ -783,6 +950,10 @@ export default function Canvas(props) {
       fit: (opts) => {
         if (fitRef.current) fitRef.current(opts)
       },
+      // 手动排版（顶栏「排版」/ 自动开关）前后：先 takeAnchor，排完 trackTo 把画面追回去。
+      // 走 ref：这两个能力每帧都跟着 doc / 视野重算，直接引用会拿到旧闭包。
+      takeAnchor: () => viewAnchorRef.current(),
+      trackTo: (anchor) => trackRef.current(anchor),
     }
     return () => {
       apiRef.current = null
@@ -804,6 +975,24 @@ export default function Canvas(props) {
     setSelection(opts.select === false ? new Set() : new Set([id]))
   }, [doc.cards, rectOf, setSelection])
   focusRef.current = focusCard
+
+  /**
+   * 把一张卡平移到画布正中，**缩放不变**（自动排版重排完，让刚建的那张卡立刻在眼前）。
+   * 和 focusCard 的区别：不动选中（刚打完字的卡本来就选着，不该被清掉）。
+   */
+  const centerCard = React.useCallback((id) => {
+    const card = (doc.cards || []).find((c) => c.id === id)
+    const host = hostRef.current
+    if (!card || !host) return
+    // 自动排版把刚建的那张卡带到画面中间：画面挪了，空图引导也收掉
+    markCanvasMoved()
+    const rect = rectOf(card)
+    const v = viewState.current
+    const hgt = host.clientHeight || 600
+    const wid = host.clientWidth || 900
+    setView({ x: wid / 2 - (rect.x + rect.w / 2) * v.zoom, y: hgt / 2 - (rect.y + rect.h / 2) * v.zoom, zoom: v.zoom })
+  }, [doc.cards, rectOf])
+  centerRef.current = centerCard
 
   const fit = React.useCallback((opts = {}) => {
     const host = hostRef.current
@@ -836,6 +1025,9 @@ export default function Canvas(props) {
     }
     if (!Number.isFinite(minX) || !Number.isFinite(minY)) return
     const b = { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }
+    // 适配把画面整个挪了一次 —— 和拖动一样算「画布动过」（空图引导该收了）。
+    // 唯一例外是打开图时那次自动适配：它每次都跑，传 auto:true 不算人动过
+    if (!opts.auto) markCanvasMoved()
     const pad = 80
     const natural = Math.min((hr.width - pad) / b.w, (hr.height - pad) / b.h)
     // minZoom：图太大时不要缩到看不清，宁可只露出左上角，从根开始看
@@ -849,16 +1041,36 @@ export default function Canvas(props) {
     setView({ x: (hr.width - b.w * z) / 2 - b.x * z, y: (hr.height - b.h * z) / 2 - b.y * z, zoom: z })
   }, [])
 
-  // Agent 写完图后，服务端只有估算尺寸：等浏览器量完再按真实尺寸重排一次
+  // Agent 写完图后，服务端只有估算尺寸：等浏览器量完再按真实尺寸重排一次。
+  // 排多大范围由服务端写下的 `settings.autoLayoutIds` 决定：
+  //   有值 = AI 另开了一棵（几棵）新树 → 只排这几棵树，整块摆到已有内容右边 / 下面；
+  //   没值 = 并进了现有体系 → 整张图重排。
   const fitRef = React.useRef(() => {})
   const autoLaidRef = React.useRef(false)
+  // 一轮排完（autoLayout 被自己关掉）才允许下一轮。以前这个标记一置真就再也不复位，
+  // 同一张图里第二次生成 / AI 再加图就不会自动排版了。
+  React.useEffect(() => {
+    if (!(doc.settings && doc.settings.autoLayout)) autoLaidRef.current = false
+  }, [doc.settings])
   React.useEffect(() => {
     if (autoLaidRef.current) return
     if (!(doc.settings && doc.settings.autoLayout)) return
     const cards = doc.cards || []
-    if (!cards.length || sizes.size < cards.length) return
+    if (!cards.length) return
+    const scopeIds = Array.isArray(doc.settings.autoLayoutIds) ? doc.settings.autoLayoutIds : []
+    const scope = scopeIds.length ? new Set(scopeIds) : null
+    // 只等「看得见的那些」量完：被收起藏起来的卡画布上根本没有节点，永远不会被量，
+    // 等它们等于这张图从此再也排不了（以前是 sizes.size < cards.length，正好卡在这里）。
+    // 只排新树时只等这棵树自己的卡——整张图几百张卡已经量过，再等一遍纯属拖时间。
+    for (const card of cards) {
+      if (scope && !scope.has(card.id)) continue
+      if (learning.visible.has(card.id) && !sizes.has(card.id)) return
+    }
     autoLaidRef.current = true
-    const pos = layoutCards(layoutStyleOf(doc.settings), cards, doc.edges || [], sizes)
+    // 整图重排前先记下画面正中那张卡：排完按它的位移把视野平移回去（缩放不动）
+    const anchor = scope ? null : viewAnchorRef.current()
+    const style = layoutStyleOf(doc.settings)
+    const pos = layoutCards(style, cards, doc.edges || [], sizes, scope ? { onlyTreeOf: scope } : undefined)
     mutate((draft) => {
       for (const card of draft.cards) {
         const p = pos.get(card.id)
@@ -867,20 +1079,65 @@ export default function Canvas(props) {
         card.y = Math.round(p.y)
         delete card.needsLayout
       }
-      draft.settings = { ...(draft.settings || {}), autoLayout: false }
+      // 顺手把样式记下来（和「排版」按钮写的是同一个键）：下次重排 / 收起展开时按它算
+      const next = { ...(draft.settings || {}), autoLayout: false, layoutStyle: style }
+      delete next.autoLayoutIds
+      draft.settings = next
     })
-    setTimeout(() => fitRef.current && fitRef.current({ minZoom: 0.5 }), 60)
-  }, [doc.settings, doc.cards, doc.edges, sizes, mutate])
+    if (!scope) {
+      // 有卡可追就追（不缩放）；画布上原来一张卡都没有（AI 从零建图）时没有锚点，
+      // 这时候才做一次整图适配，否则新图可能落在视野外，什么都看不见
+      if (anchor) setTimeout(() => trackRef.current(anchor), 80)
+      else setTimeout(() => fitRef.current && fitRef.current({ minZoom: 0.5 }), 60)
+      return
+    }
+    // 新树按规则排在已有内容右边（`down` 样式在下面），很可能正好在视野外：
+    // 一整棵都看不见时把它挪到画面中间（缩放不动），不用用户自己去满画布找。
+    const host = hostRef.current
+    if (!host) return
+    const v = viewState.current
+    const wid = host.clientWidth || 900
+    const hgt = host.clientHeight || 600
+    let x0 = Infinity
+    let y0 = Infinity
+    let x1 = -Infinity
+    let y1 = -Infinity
+    for (const card of cards) {
+      const p = pos.get(card.id)
+      if (!p) continue
+      const s = sizes.get(card.id) || { w: Number(card.w) || 240, h: Number(card.h) || 60 }
+      if (p.x < x0) x0 = p.x
+      if (p.y < y0) y0 = p.y
+      if (p.x + s.w > x1) x1 = p.x + s.w
+      if (p.y + s.h > y1) y1 = p.y + s.h
+    }
+    if (!Number.isFinite(x0) || !Number.isFinite(y0)) return
+    const wl = -v.x / v.zoom
+    const wt = -v.y / v.zoom
+    if (x0 > wl + wid / v.zoom || y0 > wt + hgt / v.zoom || x1 < wl || y1 < wt) {
+      // 新树比视口还大就顺手缩到装得下（最小 0.18），否则保持当前缩放只平移
+      const z = Math.max(0.18, Math.min(v.zoom, (wid - 80) / Math.max(1, x1 - x0), (hgt - 80) / Math.max(1, y1 - y0)))
+      // AI 建完新树把视野挪过去了：这也算画布动过（空图引导该收了）
+      markCanvasMoved()
+      setView({ x: wid / 2 - ((x0 + x1) / 2) * z, y: hgt / 2 - ((y0 + y1) / 2) * z, zoom: z })
+    }
+  }, [doc.settings, doc.cards, doc.edges, sizes, mutate, learning.visible])
   fitRef.current = fit
   // 自动适配：只在「文档没存过视图 + 用户还没手动动过」时做，
   // 跟着测量结果再对齐几次——KaTeX 和字体量大后会撑高卡片
   const autoViewRef = React.useRef(view.zoom === 1 && view.x === 0 && view.y === 0)
   const movedRef = React.useRef(false)
+  /** 用户自己动了画布（平移 / 滚轮 / 捏合 / 缩放按钮）：停掉「打开图时那次自动适配」，也收掉空图引导。 */
+  const markMoved = () => {
+    movedRef.current = true
+    markCanvasMoved()
+  }
   React.useEffect(() => {
     if (!autoViewRef.current || movedRef.current) return
     if (!(doc.cards || []).length) return
     const timer = setTimeout(() => {
-      if (!movedRef.current) fit({ minZoom: 0.55 })
+      // auto: 打开图时这次自动适配不算「人动过画布」，否则新图的空图引导一进来就被收掉了
+      if (!movedRef.current) fit({ minZoom: 0.55, auto: true })
     }, 80)
     return () => clearTimeout(timer)
   }, [sizes, doc.cards, fit])
@@ -899,7 +1156,7 @@ export default function Canvas(props) {
       const px = e.clientX - rect.left
       const py = e.clientY - rect.top
       const v = viewState.current
-      movedRef.current = true
+      markMoved()
       const factor = Math.exp(-e.deltaY * 0.0016)
       const z = clamp(v.zoom * factor, 0.18, 2.6)
       setView({ x: px - (px - v.x) * (z / v.zoom), y: py - (py - v.y) * (z / v.zoom), zoom: z })
@@ -966,7 +1223,7 @@ export default function Canvas(props) {
       const baseView = { ...viewState.current }
       const baseDistance = distanceBetween(toLocal(a), toLocal(b))
       if (!(baseDistance > 0)) return
-      movedRef.current = true
+      markMoved()
       const session = { cleanup: () => {} }
       pinchRef.current = session
 
@@ -1124,7 +1381,7 @@ export default function Canvas(props) {
     (ids) => {
       if (!ids.length) return
       const kill = new Set(ids)
-      mutate((draft) => {
+      mutateWithTracking((draft) => {
         draft.cards = draft.cards.filter((c) => !kill.has(c.id))
         draft.edges = draft.edges.filter((e) => !kill.has(e.from) && !kill.has(e.to))
         // 清掉指向已删卡的脏引用：学习路径与「解释卡 → 原卡」
@@ -1138,6 +1395,8 @@ export default function Canvas(props) {
         for (const card of draft.cards) {
           if (card.explainOf && kill.has(card.explainOf)) card.explainOf = null
         }
+        // 自动排版开着：删卡也是一次结构性改动，删完就把空档合上
+        reflowIfAuto(draft)
       })
       setSelection(new Set())
       setEditingId(null)
@@ -1186,6 +1445,9 @@ export default function Canvas(props) {
       editStartRef.current = Date.now()
       setEditingId(id)
       focusEditor(id)
+      // 自动排版开着的话，等这张卡打完字（退出编辑）、量出真实尺寸再重排 + 居中。
+      // 这里只登记，排不排由那个 effect 按当时的开关状态决定（这个回调可能拿着旧闭包）。
+      pendingEditRef.current = { id }
       // 新卡不在「路径」快照里，路径只看模式下会当场消失；建卡时自动回到显示全部
       setPathOnly(false)
       return { id, edgeId }
@@ -1334,21 +1596,14 @@ export default function Canvas(props) {
 
   /* ------------------------------------------------------------ 拖拽 */
 
-  const beginDrag = (e, id) => {
-    const card = cardsById.get(id)
-    if (!card) return
-    // 多指时不动卡片：第二根手指进来是为了捏合，不是为了让卡片跟着飞
-    if (e.isPrimary === false) return
-    const touch = isTouchPointer(e)
-    let nextSelection = new Set(selection)
-    if (e.shiftKey) {
-      if (nextSelection.has(id)) nextSelection.delete(id)
-      else nextSelection.add(id)
-    } else if (!nextSelection.has(id)) {
-      nextSelection = new Set([id])
-    }
-    setSelection(nextSelection)
-    const ids = [...nextSelection].filter((x) => cardsById.has(x))
+  /**
+   * 整块拖动：把 ids 里这些卡**当时**的坐标记下来，指针一移就一起挪。
+   * 三条入口共用这一份：拖一张卡（选中的那批一起走）、框选后按在选区里拖、触摸按住拖。
+   *
+   * @param {Object} opts.onTap 按下没拖动就松手时回调（框选后「点一下选区外面」用来取消选中）
+   */
+  const startCardMove = (e, ids, opts = {}) => {
+    if (!ids.length) return
     const start = toWorld(e.clientX, e.clientY)
     // 只看路径的收拢视图里：拖动只挪「显示位置」（pathMoved），不写文件
     const tempLayout = Boolean(pathBase)
@@ -1365,8 +1620,8 @@ export default function Canvas(props) {
       const drag = dragRef.current
       if (!drag) return
       const p = toWorld(ev.clientX, ev.clientY)
-      let dx = p.x - drag.start.x
-      let dy = p.y - drag.start.y
+      const dx = p.x - drag.start.x
+      const dy = p.y - drag.start.y
       if (!drag.moved && Math.abs(dx) * viewState.current.zoom < 3 && Math.abs(dy) * viewState.current.zoom < 3) return
       if (!drag.pushed) {
         drag.pushed = true
@@ -1398,7 +1653,7 @@ export default function Canvas(props) {
       move(ev)
     }
     // 触摸：按住不动 = 这张卡的菜单（代替鼠标右键）。动了就自然取消。
-    if (touch) {
+    if (isTouchPointer(e)) {
       const longPress = createLongPress({
         onFire: ({ x, y }) => {
           window.removeEventListener('pointermove', onMove)
@@ -1417,9 +1672,28 @@ export default function Canvas(props) {
         longPressRef.current.cancel()
         longPressRef.current = null
       }
+      const moved = Boolean(dragRef.current && dragRef.current.moved)
       dragRef.current = null
       setDragActive(false)
+      if (!moved && opts.onTap) opts.onTap()
     })
+  }
+
+  const beginDrag = (e, id) => {
+    const card = cardsById.get(id)
+    if (!card) return
+    // 多指时不动卡片：第二根手指进来是为了捏合，不是为了让卡片跟着飞
+    if (e.isPrimary === false) return
+    let nextSelection = new Set(selection)
+    if (e.shiftKey) {
+      if (nextSelection.has(id)) nextSelection.delete(id)
+      else nextSelection.add(id)
+    } else if (!nextSelection.has(id)) {
+      nextSelection = new Set([id])
+    }
+    setSelection(nextSelection)
+    // 选中的那批一起走（框选出来的多张也一样，不用一张张挪）
+    startCardMove(e, [...nextSelection].filter((x) => cardsById.has(x)))
   }
 
   /**
@@ -1544,7 +1818,7 @@ export default function Canvas(props) {
         if (!rightPanRef.current.moved && Math.abs(ev.clientX - start.x) < 6 && Math.abs(ev.clientY - start.y) < 6) return
         if (!rightPanRef.current.moved) {
           rightPanRef.current.moved = true
-          movedRef.current = true
+          markMoved()
           // 平移也是手势：卡片滑过指针时别让「+」一路闪
           setDragActive(true)
           setMenu(null)
@@ -1591,7 +1865,11 @@ export default function Canvas(props) {
       const move = (ev) => {
         if (cancelled) return
         if (!moved && Math.abs(ev.clientX - start.x) < 6 && Math.abs(ev.clientY - start.y) < 6) return
-        if (!moved) setDragActive(true)
+        if (!moved) {
+          setDragActive(true)
+          // 真的拖动了才收空图引导：按下没动（点空白 / 长按菜单）不算
+          markCanvasMoved()
+        }
         moved = true
         setView({ x: base.x + (ev.clientX - start.x), y: base.y + (ev.clientY - start.y), zoom: base.zoom })
       }
@@ -1641,6 +1919,26 @@ export default function Canvas(props) {
     setEdgeMenu(null)
     if (editingId) setEditingId(null)
     if (e.button !== 0) return
+    // 框选过一批卡之后：按在「选区包围框」里就是整块拖动（不用非得点中某一张卡）。
+    // 框外 / 按住 Shift 仍旧走框选，两种手势不打架。
+    if (selectionBox && !e.shiftKey) {
+      const pad = 6 / (viewState.current.zoom || 1)
+      const at = toWorld(e.clientX, e.clientY)
+      const inBox =
+        at.x >= selectionBox.x - pad &&
+        at.x <= selectionBox.x + selectionBox.w + pad &&
+        at.y >= selectionBox.y - pad &&
+        at.y <= selectionBox.y + selectionBox.h + pad
+      if (inBox) {
+        startCardMove(
+          e,
+          [...selection].filter((id) => cardsById.has(id) && shown.has(id)),
+          // 只是点一下、没拖动 = 还是原来「点空白」的意思：取消选中
+          { onTap: () => setSelection(new Set()) },
+        )
+        return
+      }
+    }
     // 左键空白 = 框选（触摸已在上面走平移分支，不会到这里）
     const startW = toWorld(e.clientX, e.clientY)
     setBox({ x0: startW.x, y0: startW.y, x1: startW.x, y1: startW.y })
@@ -1726,6 +2024,7 @@ export default function Canvas(props) {
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || '上传失败')
         const point = at || lastPointer.current || { x: 120, y: 120 }
+        const id = cardId ? null : 'c' + Date.now().toString(36)
         mutate((draft) => {
           if (cardId) {
             const card = draft.cards.find((c) => c.id === cardId)
@@ -1736,7 +2035,6 @@ export default function Canvas(props) {
             else card.text = (card.text ? card.text + '\n' : '') + '![](' + data.path + ')'
             return
           }
-          const id = 'c' + Date.now().toString(36)
           draft.cards.push({
             id,
             level: 0,
@@ -1753,6 +2051,8 @@ export default function Canvas(props) {
             createdBy: 'user',
           })
         })
+        // 新图卡刚建出来还没量过（默认 320×240，图一加载就变），等量完再重排 + 居中
+        if (id && autoRef.current) pendingMeasureRef.current = id
       } catch (error) {
         window.alert(String(error.message || error))
       }
@@ -1832,8 +2132,46 @@ export default function Canvas(props) {
     const nid = 'c' + Date.now().toString(36)
     mutate((draft) => {
       draft.cards.push({ ...JSON.parse(JSON.stringify(card)), id: nid, x: card.x + 24, y: card.y + 24 })
+      // 复制出来的卡还没被量过：等它量完再排（和图片 / 绘图那条一样走 pendingMeasure）
+      if (autoRef.current) pendingMeasureRef.current = nid
     })
     setSelection(new Set([nid]))
+    // 复制出来的卡不在路径快照里，只看路径时会当场消失：跟新建一样退回「显示全部」
+    setPathOnly(false)
+  }
+
+  /**
+   * 复制一批卡（多选操作条 / 右键菜单共用）：卡片本身 + 它们之间的连线一起复制，整体偏移 32。
+   * 只复制内部连线，指向选区外的连线不复制（不然会出现「复制出来的卡连着旧卡」）。
+   */
+  const duplicateCards = (ids) => {
+    const wanted = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => cardsById.has(id)))]
+    if (!wanted.length) return
+    const stamp = Date.now().toString(36)
+    const idMap = new Map(wanted.map((id, index) => [id, 'c' + stamp + index.toString(36) + Math.random().toString(36).slice(2, 4)]))
+    let lastId = ''
+    mutate((draft) => {
+      for (const oldId of wanted) {
+        const card = cardsById.get(oldId)
+        if (!card) continue
+        const nid = idMap.get(oldId)
+        lastId = nid
+        draft.cards.push({ ...JSON.parse(JSON.stringify(card)), id: nid, x: Math.round(Number(card.x) + 32), y: Math.round(Number(card.y) + 32) })
+      }
+      const edges = Array.isArray(draft.edges) ? draft.edges : []
+      for (const edge of [...edges]) {
+        if (!idMap.has(edge.from) || !idMap.has(edge.to)) continue
+        edges.push({
+          ...JSON.parse(JSON.stringify(edge)),
+          id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          from: idMap.get(edge.from),
+          to: idMap.get(edge.to),
+        })
+      }
+      // 复制出来的卡还没被量过：等最后一张量完再排（和单张复制同一条路）
+      if (autoRef.current && lastId) pendingMeasureRef.current = lastId
+    })
+    setSelection(new Set(idMap.values()))
     // 复制出来的卡不在路径快照里，只看路径时会当场消失：跟新建一样退回「显示全部」
     setPathOnly(false)
   }
@@ -1914,15 +2252,14 @@ export default function Canvas(props) {
       pasteClipboard({ x: p.x, y: p.y })
       return
     }
-    if (action === 'expandAll') {
-      mutate((draft) => {
-        for (const c of draft.cards) if (c.collapsed) c.collapsed = false
-      })
-      return
-    }
-    if (action === 'collapseAll') {
-      mutate((draft) => {
-        for (const c of draft.cards) c.collapsed = (learning.kids.get(c.id) || []).length > 0
+    if (action === 'expandAll' || action === 'collapseAll') {
+      mutateWithTracking((draft) => {
+        if (action === 'expandAll') {
+          for (const c of draft.cards) if (c.collapsed) c.collapsed = false
+        } else {
+          for (const c of draft.cards) c.collapsed = (learning.kids.get(c.id) || []).length > 0
+        }
+        reflowIfAuto(draft)
       })
       return
     }
@@ -1934,9 +2271,13 @@ export default function Canvas(props) {
     if (action === 'collapse') toggleCollapse(id)
     if (action === 'child') addRelative(id, 'child')
     if (action === 'sibling') addRelative(id, 'sibling')
-    if (action === 'delete') deleteCards([id])
+    if (action === 'delete') {
+      // 多选时右键菜单删的是「选中的这一批」，不是只剩右键点中的那张
+      const ids = selection.size > 1 ? [...selection].filter((x) => cardsById.has(x)) : [id]
+      deleteCards(ids)
+    }
     if (action === 'duplicate') {
-      duplicateCard(id)
+      duplicateCards(selection.size > 1 ? [...selection] : [id])
     }
     if (action === 'level') {
       mutate((draft) => {
@@ -2671,16 +3012,16 @@ export default function Canvas(props) {
 
 
   const zoomIn = () => {
-    movedRef.current = true
+    markMoved()
     setView((v) => ({ ...v, zoom: clamp(v.zoom * 1.18, 0.18, 2.6) }))
   }
   const zoomOut = () => {
-    movedRef.current = true
+    markMoved()
     setView((v) => ({ ...v, zoom: clamp(v.zoom * 0.85, 0.18, 2.6) }))
   }
   const resetZoom = () => {
     const node = hostRef.current
-    movedRef.current = true
+    markMoved()
     setView((v) => {
       if (!node) return { ...v, zoom: 1 }
       const cx = node.clientWidth / 2
@@ -3555,6 +3896,103 @@ export default function Canvas(props) {
           })
         })()
       : null,
+    // 多选包围框：一圈虚线。它不只是提示——按在框里任意位置（含空白）都能整块拖动，
+    // 框选一批卡之后不用再去「精准点中某一张」才能挪。
+    selectionBox && !box
+      ? (() => {
+          const pad = 6
+          return h('div', {
+            'data-mm-selbox': '1',
+            style: {
+              position: 'absolute',
+              left: selectionBox.x * view.zoom + view.x - pad,
+              top: selectionBox.y * view.zoom + view.y - pad,
+              width: selectionBox.w * view.zoom + pad * 2,
+              height: selectionBox.h * view.zoom + pad * 2,
+              border: '1px dashed ' + accent + '8c',
+              borderRadius: 10,
+              pointerEvents: 'none',
+              zIndex: 19,
+            },
+          })
+        })()
+      : null,
+    // 多选操作条：框选 / Ctrl 点选 2 张以上时浮在选区上方，直接给「复制 / 删除」
+    selectionBox && !box && selection.size >= 2
+      ? (() => {
+          const zoom = view.zoom
+          const sx = selectionBox.x * zoom + view.x
+          const sy = selectionBox.y * zoom + view.y
+          const sw = selectionBox.w * zoom
+          const sh = selectionBox.h * zoom
+          const barWidth = touchFirst ? 250 : 226
+          const barHeight = touchFirst ? 42 : 36
+          const hostW = hostSize.w || 0
+          const hostH = hostSize.h || 0
+          const centerX = hostW > 0 ? Math.min(Math.max(sx + sw / 2, barWidth / 2 + 10), hostW - barWidth / 2 - 10) : sx + sw / 2
+          // 优先放选区上方；上方放不下就放下方；两边都出屏幕时夹在视口里
+          const above = sy - 10 - barHeight >= 8
+          let top = above ? sy - 10 - barHeight : sy + sh + 10
+          if (hostH > 0) top = Math.min(Math.max(8, top), Math.max(8, hostH - barHeight - 8))
+          const action = (label, icon, onClick, danger) =>
+            h(
+              'button',
+              {
+                key: label,
+                type: 'button',
+                'data-mm-selaction': label,
+                onPointerDown: (e) => e.stopPropagation(),
+                onClick: (e) => {
+                  e.stopPropagation()
+                  onClick()
+                },
+                style: {
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  height: touchFirst ? 32 : 26,
+                  padding: '0 10px',
+                  borderRadius: 7,
+                  border: '1px solid ' + (danger ? 'rgba(240,101,101,.34)' : 'rgba(127,127,140,.3)'),
+                  background: danger ? 'rgba(240,101,101,.08)' : 'transparent',
+                  color: danger ? '#ff9d9d' : '#e8e9ee',
+                  fontSize: touchFirst ? 12.5 : 11.5,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                },
+              },
+              icon ? h(Icon, { name: icon, size: touchFirst ? 14 : 12 }) : null,
+              label,
+            )
+          return h(
+            'div',
+            {
+              'data-mm-selbar': '1',
+              onPointerDown: (e) => e.stopPropagation(),
+              style: {
+                position: 'absolute',
+                left: centerX,
+                top,
+                transform: 'translate(-50%, 0)',
+                zIndex: 26,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '5px 7px',
+                borderRadius: 10,
+                border: '1px solid rgba(127,127,140,.28)',
+                background: 'rgba(22,23,28,.96)',
+                boxShadow: '0 12px 28px rgba(0,0,0,.45)',
+                backdropFilter: 'blur(6px)',
+                whiteSpace: 'nowrap',
+              },
+            },
+            h('span', { style: { fontSize: 11, color: '#8b90a0', padding: '0 2px' } }, '已选 ' + selection.size + ' 张'),
+            action('复制', 'copy', () => duplicateCards([...selection])),
+            action('删除', 'trash', () => deleteCards([...selection]), true),
+          )
+        })()
+      : null,
     // 左上：搜索框已经挪进顶栏、贴着画布名字（见 Editor.js 的 MapSearch）。
     // 这里只留 `Ctrl/⌘+F` 那个入口：焦点由 Editor 按 id 去抓，画布不用知道框在哪儿。
     // 右上：绘图板 / 与这张图的 Agent 对话 / 材料
@@ -3778,6 +4216,7 @@ export default function Canvas(props) {
                   ['选中带「公式」或「概念」的卡 → 左下「出题」', 'AI 拿这张卡和主干 / 支线相连的知识出一道正常难度的题，需要画图时它自己画；可「收进导图」变成一对题解卡'],
                   ['编辑卡片时点右下角按钮', '自适应 / 固定、插图（标题卡没有插图）'],
                   ['空白拖动', '框选多张'],
+                  ['框选后按住框里任意处拖动', '整块移动选中的卡片（不用点中某一张）'],
                   ['滚轮', '缩放（Ctrl+滚轮同效）'],
                   ['Ctrl/⌘ + Z', '撤销；加 Shift 重做'],
                   ['Ctrl/⌘ + F', '搜索卡片'],
@@ -3800,8 +4239,8 @@ export default function Canvas(props) {
           ),
         )
       : null,
-    // 空图引导
-    (doc.cards || []).length <= 1 && !editingId
+    // 空图引导：画布动过一次（拖动 / 缩放 / 排版 / 自动排版）就收掉，不再盖在图上
+    (doc.cards || []).length <= 1 && !editingId && !guideDone
       ? h(
           'div',
           {
@@ -3831,7 +4270,7 @@ export default function Canvas(props) {
             h(ToolButton, {
               icon: 'plus',
               label: '导入材料',
-              title: 'md / Word / PPT / PDF / 图片 / 视频',
+              title: 'md / Word / PPT / PDF / 图片（视频暂不支持）',
               onClick: () => onOpenAgent('material'),
             }),
             h(ToolButton, {
@@ -4382,8 +4821,8 @@ function ContextMenu({ menu, onClose, onPick, card, count, hasKids, collapsed, c
         item('新建子卡', () => onPick('child')),
         item('新建同级', () => onPick('sibling')),
         hasKids ? item(collapsed ? '展开后续' : '收起后续', () => onPick('collapse')) : null,
-        item('复制一张', () => onPick('duplicate')),
-        item('删除', () => onPick('delete'), { danger: true }),
+        count > 1 ? item('复制选中 ' + count + ' 张', () => onPick('duplicate')) : item('复制一张', () => onPick('duplicate')),
+        count > 1 ? item('删除选中 ' + count + ' 张', () => onPick('delete'), { danger: true }) : item('删除', () => onPick('delete'), { danger: true }),
       ]
     : [
         item('新建卡片', () => onPick('new')),

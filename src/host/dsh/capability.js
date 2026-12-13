@@ -85,6 +85,8 @@ export function probeCtx(ctx, label = 'host') {
       register: has(tools, 'register'),
       // 0.3.x：根注册表；register 已移除，改为 ToolRegistry + set(agent, names)
       registry: has(tools, 'set') || has(tools, 'get') || has(tools, 'getAll'),
+      // 0.3 才有的根注册表选择：用来区分 DSH 线（register 两代都有，registry 两代都成立）
+      root: has(tools, 'setRoot'),
     },
     systemPrompt: { section: has(prompt, 'section') },
     agents: {

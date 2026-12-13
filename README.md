@@ -37,6 +37,10 @@ dsh plugin --profile desktop add github:leafechoes/dsh-mindmap
 dsh plugin --profile web add github:leafechoes/dsh-mindmap
 ```
 
+> **别装错**：npm 上有个同名但无关的 `dsh-mindmap`（`guhanfei-ai/dsh-mindmap`，也是 DSH 的导图插件）。
+> **本插件没有发布到 npm**；`dsh plugin add dsh-mindmap`（不带 `github:` 的短名字）会按 npm 解析、装到那个项目去。
+> 一律写全 `github:leafechoes/dsh-mindmap`。
+
 装完在左侧「插件」面板里确认 `dsh-mindmap` 是启用状态，然后**完全重启宿主**。
 `lib/` 已随仓库提交，装完不需要构建。
 

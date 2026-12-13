@@ -148,6 +148,21 @@ Copy-Item D:\DSH-Data\plugins\dsh-mindmap D:\DSH-Data\plugins\dsh-mindmap-030 -R
 
 ---
 
+## 分发与命名（不是版本问题，但会让人装错）
+
+npm 上的 `dsh-mindmap` **是另一个项目**（`guhanfei-ai/dsh-mindmap`，也是 DSH 的导图插件，MIT，独立维护）。
+本插件没有发布到 npm（`package.json` 里 `private: true`），只从 GitHub 分发：
+
+```powershell
+dsh plugin --profile desktop add github:leafechoes/dsh-mindmap
+```
+
+- 不带 `github:` 的短名字 `dsh plugin add dsh-mindmap` 会按 npm 解析，装到**别人的插件**。
+- 以后若要发 npm，名字得换（`@leafechoes/dsh-mindmap` 等），不能沿用 `dsh-mindmap`。
+- 本插件**不提供** npm 更新通道：更新靠重新执行 `add` 拉 main HEAD；要锁版本就在 spec 后缀写 `#v1.0.0`。
+
+---
+
 ## 一条原则
 
 **按能力分支，不按版本号分支。** 版本号判错是静默失败（就像 `<0.3.0` 放行了 0.3.0-rc.1），

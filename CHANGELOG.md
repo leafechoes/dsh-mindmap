@@ -9,6 +9,15 @@
 - 新增 `tools/preview-static.mjs`：不启动 DSH 也能看界面；`tools/make-readme-shots.mjs` 生成 README 截图。
 - 修正符号面板数字（261 个符号 / 10 个分组）。
 
+### DSH 版本适配（准备）
+
+- `engines.dsh` 从 `>=0.2.1-rc.5 <0.3.0` 改为 `>=0.2.1-rc.5 <0.4.0`。原范围**挡不住 0.3.0 的预发布版**：DSH 用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定，`0.3.0-rc.1 < 0.3.0` 成立。
+- 新增 `src/host/dsh/capability.js`：启动时只读探测宿主能力（`tools.register` / 0.3 的注册表 / `systemPrompt.section` / `agents.create|resume|get`），写一行启动日志，并提供 `GET /dsh-mindmap/api/dsh` 快照接口。
+- 新增 `src/host/dsh/tools.js`：工具注册改为「如实报告挂上几个」。0.3 上 `register` 被移除时不再静默跳过（旧写法会让 Agent 一个工具都没有，界面上却一切正常）。
+- 宿主 10 处 `HOST_CTX.get(...)` 统一走 `serviceOf()`，吞掉 0.3 统一化后的服务访问异常。
+- 新增 `COMPATIBILITY.md`：两个目标版本（0.2.2-rc.5 / 0.3.0-alpha.1）逐项状态、engines 语义陷阱、靶场步骤。
+- **未完成**：0.3 的 `ToolRegistry` 注册未实现；客户端 `dsh.client.inject` 与产物形态未动（改了会影响 0.2.x 加载）。
+
 ## 1.0.0 — 2026-12-13
 
 首个公开版本：把 dsh-mindmap 作为一个可安装的 DSH 插件发布。

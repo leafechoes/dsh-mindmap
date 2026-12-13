@@ -1,6 +1,7 @@
 # dsh-mindmap
 
-[![DSH](https://img.shields.io/badge/DSH-0.2.1--rc.5-5b76c0)](#兼容性)
+[![DSH](https://img.shields.io/badge/DSH-0.2.x-5b76c0)](#兼容性)
+[![DSH next](https://img.shields.io/badge/DSH_0.3-%E9%80%82%E9%85%8D%E4%B8%AD-orange)](#兼容性)
 [![CI](https://github.com/leafechoes/dsh-mindmap/actions/workflows/ci.yml/badge.svg)](https://github.com/leafechoes/dsh-mindmap/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/leafechoes/dsh-mindmap?display_name=tag)](https://github.com/leafechoes/dsh-mindmap/releases)
@@ -26,7 +27,7 @@
 
 ## 安装
 
-先装好 DeepSeek Harness（适配 0.2.1-rc.5，见[兼容性](#兼容性)），选你实际在用的 profile：
+先装好 DeepSeek Harness（适配 0.2.x；0.3.0 适配中，见[兼容性](#兼容性)），选你实际在用的 profile：
 
 ```powershell
 # 桌面版
@@ -59,9 +60,15 @@ dsh plugin --profile web add github:leafechoes/dsh-mindmap
 
 | 项目 | 值 |
 |---|---|
-| 适配的 DSH 版本 | **0.2.1-rc.5**（DeepSeek Harness 桌面版） |
-| 兼容声明 | `package.json` → `engines.dsh: ">=0.2.1-rc.5 <0.3.0"` |
+| 适配的 DSH 版本 | **0.2.2-rc.5**（桌面版；0.2.1-rc.5 起同一大版本内兼容，无需改动） |
+| 0.3.0 | **适配中**：宿主已加能力探测层，工具注册（0.3 的 `ToolRegistry`）还没接上；逐项状态见 [COMPATIBILITY.md](COMPATIBILITY.md) |
+| 兼容声明 | `package.json` → `engines.dsh: ">=0.2.1-rc.5 <0.4.0"` |
 | 运行环境 | 用 DSH 自带的 Node 24 / Chromium，插件不需要另装 Node 或浏览器 |
+
+> **为什么是 `<0.4.0` 而不是 `<0.3.0`**：DSH 的兼容性检查是
+> `semver.satisfies(runtime, range, { includePrerelease: true })`，预发布版参与比较，
+> 所以 `<0.3.0` **挡不住 0.3.0-rc.x**（`0.3.0-rc.1 < 0.3.0`）。旧范围给的是假保险——
+> 真到 0.3 上不会被拦，只会静默半残（工具注册被跳过，AI 一个工具都调不到）。
 
 插件通过 DSH 的插件 API 取用这些宿主能力，所以和宿主版本是绑定的：
 
@@ -71,7 +78,10 @@ dsh plugin --profile web add github:leafechoes/dsh-mindmap
   `window.__ModuleLoader__` 加载。
 
 DSH 升级后的最小回归：图标栏第三个图标出现 → 导图库能打开 →「AI 对话」能流式返回。
-0.3 起宿主接口若有变动，需要按新版重新适配，并同步改 `engines.dsh` 与上面这张表。
+
+换大版本时要多看两处：`GET /dsh-mindmap/api/dsh`（这次运行时真实提供的能力快照）与启动日志里那行
+`[dsh-mindmap] DSH 能力 …`。两者都说明工具注册走的是 0.2 的 `register` 还是 0.3 的注册表——
+后者还没接，日志会写「专属工具没挂全」。完整清单见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 ## 数据放在哪
 

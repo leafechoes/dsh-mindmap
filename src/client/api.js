@@ -29,8 +29,14 @@ export const listMaps = () => request('/maps')
 export const checkUpdate = (force) => request('/update/check' + (force ? '?force=1' : ''))
 export const applyUpdate = (version, tag) => request('/update/apply', { version, tag })
 export const updateState = () => request('/update/state')
-export const createMap = (title, group) => request('/map/create', { title, group })
-export const renameMap = (id, title, group) => request('/map/rename', { id, title, group })
+export const createMap = (title, folderId) => request('/map/create', { title, folderId })
+export const renameMap = (id, title, folderId) => request('/map/rename', { id, title, folderId })
+export const moveMap = (id, folderId) => request('/map/move', { id, folderId })
+// 文件夹（index.json v2）：可嵌套；删除 = 解散（里面的图和子文件夹上移，不删图）
+export const createFolder = (name, parentId) => request('/folder/create', { name, parentId })
+export const renameFolder = (id, name) => request('/folder/rename', { id, name })
+export const deleteFolder = (id) => request('/folder/delete', { id })
+export const moveFolder = (id, parentId) => request('/folder/move', { id, parentId })
 export const copyMap = (id) => request('/map/copy', { id })
 export const deleteMap = (id) => request('/map/delete', { id })
 export const restoreMap = (id) => request('/map/restore', { id })
@@ -41,7 +47,11 @@ export const uploadAsset = (id, name, data) => request('/asset', { id, name, dat
 export const listMaterials = (id) => request('/material/list?id=' + encodeURIComponent(id))
 export const importMaterial = (id, name, data) => request('/material/import', { id, name, data })
 export const removeMaterial = (id, materialId) => request('/material/remove', { id, materialId })
-export const runAgent = (id, instruction) => request('/agent/run', { id, instruction })
+// 模型与思考等级：目录现读宿主 llm 服务（和 DSH 自己的模型选择器同源），选择按图存
+export const getModelChoice = (id) => request('/model/config?id=' + encodeURIComponent(id))
+export const setModelChoice = (id, choice) => request('/model/config', { id, choice })
+// materialId：只参考这一份材料生成（材料页每份材料一个按钮）；不传是老的「全部材料」路径
+export const runAgent = (id, instruction, materialId) => request('/agent/run', { id, instruction, ...(materialId ? { materialId } : null) })
 export const agentStatus = (id) => request('/agent/status?id=' + encodeURIComponent(id))
 // focus = 用户当前选中的卡片 id；images = 已经栅格好的图（AI 自绘的 SVG 转成的 PNG）
 // 不带 focus 的话「这张卡」它只能猜；不转图的话图解卡它只能读图注

@@ -76,6 +76,11 @@ export default function UpdateBadge() {
   const installing = state?.phase === 'installing'
   const failed = state?.phase === 'failed'
   const local = info?.install?.mode === 'local'
+  // 宿主没暴露 pluginManager（或这是 link/file 安装）时，不装死：给一条能粘的命令
+  const canApply = info?.canApply !== false
+  const command = update
+    ? `${String(info?.install?.spec || 'github:leafechoes/dsh-mindmap').replace(/#.*$/, '')}#${update.tag}`
+    : ''
 
   if (!info && !error) return null
 
@@ -198,7 +203,7 @@ export default function UpdateBadge() {
           h(
             'div',
             { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-            update && !local && !needsRestart
+            update && !local && !needsRestart && canApply
               ? h(
                   'button',
                   {
@@ -218,6 +223,25 @@ export default function UpdateBadge() {
                     },
                   },
                   installing ? '安装中…' : busy ? '处理中…' : `更新到 v${update.version}`,
+                )
+              : null,
+            update && !needsRestart && !canApply && !local
+              ? h(
+                  'div',
+                  {
+                    style: {
+                      fontSize: 12,
+                      lineHeight: 1.7,
+                      color: MUTED,
+                      background: 'rgba(255,255,255,.03)',
+                      border: '1px solid ' + BORDER,
+                      borderRadius: 8,
+                      padding: '8px 10px',
+                      fontFamily: 'ui-monospace, Consolas, monospace',
+                      wordBreak: 'break-all',
+                    },
+                  },
+                  `dsh plugin --profile desktop add ${command}`,
                 )
               : null,
             update?.url

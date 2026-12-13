@@ -2117,6 +2117,9 @@ async function handleApi(req, res) {
       force: url.searchParams.get('force') === '1',
     })
     payload.state = reconcile(payload.state, payload.current) || { phase: 'idle' }
+    // 能不能在这里直接装：要有 pluginManager 服务，且不是本地 link/file 安装。
+    // 不能也别装死——客户端会退化成「给你一条命令」。
+    payload.canApply = Boolean(serviceOf(HOST_CTX, 'pluginManager')) && payload.install?.mode !== 'local'
     sendJson(res, payload)
     return
   }

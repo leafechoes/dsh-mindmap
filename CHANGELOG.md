@@ -9,6 +9,7 @@
 - **工具注册**：核对 `dsh-tools@0.3.0-alpha.1` / `@0.3.0-rc.1` 的实际类型后确认 `ToolsService.register(tool)` **没有被移除**（之前的兼容说明写错了）；六个专属工具在 0.3 上照常挂载，`parameters` / `output` 契约也没变。
 - **运行时版本**：`runtimeVersion()` 改从 `process.resourcesPath/app.asar/...` 读清单（桌面版把 DSH 压在 asar 里，插件自己的 `require.resolve` 看不见），日志与 `GET /api/dsh` 不再显示 `runtime=?`。
 - **能力探测**：新增 `tools.root`（= 0.3 才有的 `setRoot`），`summarize()` 能区分 `register(0.2.x)` 与 `register+root(0.3.x)`。
+- **自更新筛版本**：`runtimeLine()` 原来用 `tools.register && !tools.registry` 判断 DSH 线，但 0.2.2 的 `ToolsService` 也有 `get`，两代都满足 `registry=true`，两个分支都不命中 → 函数永远返回 `null`，也就是**根本没在筛**。改成用 0.3 才有的 `setRoot`（`tools.root`）：0.2 线判成 `[0,2]`、0.3 线判成 `[0,3]`。今天 1.0.3 两代都支持，行为不变；但将来发只支持 0.3 的版本时，0.2.x 用户不会再被推上去。
 
 实测（桌面版 0.3.0-rc.1）：插件加载、宿主热重载（`plugin_manager` 关再开）、`GET /api/dsh` 200、真会话新建与**恢复 0.2.1 时期的旧会话**、六个工具都进请求且实际调用了 `mindmap_read`、`workspaceId` 正常写入、切换思考等级后 `model/selection` 与 `request/header` 都是新值且无冲突报错。逐项状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 

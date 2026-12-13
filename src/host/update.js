@@ -37,10 +37,18 @@ function cmp(a, b) {
  * 这次运行的 DSH 属于哪条线（只认大版本.次版本）。
  * 用途是筛发布：1.1.0 支持 0.3 线，0.2 线的人不该被推上去。
  * 拿不到就返回 null —— 宁可不筛，也别拦着人家更新。
+ *
+ * 别再用 `registry` 来判断：`register` 两代都有，而 `registry` 的探测
+ * （`has(get)` / `has(getAll)`）在 0.2.2 上也成立（那版的 ToolsService 一样有 `get`），
+ * 于是 `register && !registry`、`registry && !register` 两个分支两代都不命中，
+ * 函数一路落到 null = **永远不筛**。能区分两代的是 0.3 才有的根注册表 `setRoot`
+ * （capability 探测里叫 `tools.root`）。
  */
-function runtimeLine(caps) {
-  if (caps?.tools?.register && !caps?.tools?.registry) return [0, 2]
-  if (caps?.tools?.registry && !caps?.tools?.register) return [0, 3]
+export function runtimeLine(caps) {
+  const tools = caps?.tools
+  if (!tools) return null
+  if (tools.root === true) return [0, 3]
+  if (tools.register === true) return [0, 2]
   return null
 }
 

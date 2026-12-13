@@ -25,6 +25,10 @@ async function request(path, body) {
 }
 
 export const listMaps = () => request('/maps')
+// 更新：check 读宿主缓存（10 分钟），force=1 才真的再打一次 GitHub
+export const checkUpdate = (force) => request('/update/check' + (force ? '?force=1' : ''))
+export const applyUpdate = (version, tag) => request('/update/apply', { version, tag })
+export const updateState = () => request('/update/state')
 export const createMap = (title, group) => request('/map/create', { title, group })
 export const renameMap = (id, title, group) => request('/map/rename', { id, title, group })
 export const copyMap = (id) => request('/map/copy', { id })

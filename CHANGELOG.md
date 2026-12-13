@@ -1,13 +1,20 @@
 # 变更记录
 
-## 未发布
+## 1.0.1 — 2026-12-13
 
-### 文档与仓库
+### 插件自更新
 
-- README 重写：截图、能力速览、安装与上手；深入内容拆到 `docs/`（使用指南 / 架构 / 开发 / 边界）。
-- 新增 `.github/`：Issue 表单、PR 模板、CI（构建产物与源码一致性 + 纯逻辑自测）。
-- 新增 `tools/preview-static.mjs`：不启动 DSH 也能看界面；`tools/make-readme-shots.mjs` 生成 README 截图。
-- 修正符号面板数字（261 个符号 / 10 个分组）。
+- 导图库右上角新增版本码标：有新版本时显示「新版本 vX」并亮一个点，点开是面板——
+  当前版本 → 最新版本、该版本的更新说明、以及「更新到 vX」按钮。
+- 检查是只读的：宿主 `GET /dsh-mindmap/api/update/check`，10 分钟缓存，只在打开图库时查一次，不轮询。
+- 「最新版」指的是**适配当前 DSH 的那一版**：宿主会读那个 tag 上 `package.json` 的 `engines.dsh`，
+  用能力探测判断当前是 0.2 线还是 0.3 线，再挑第一个兼容的发布。
+- 更新按宿主能力分三档执行（`src/host/update.js`）：
+  - **0.2.2+**：走官方的 `pluginManager.updateBundle`（带版本校验、认得 git 源）；
+  - **0.2.1**：退到 `pluginManager.installBundle`，并把 spec 钉到新 tag 上；
+  - **本地 `link:` / `file:` 安装**：不提供按钮，只说明原因。
+- 装完必须重启宿主，所以状态落盘在 `data/update.json`：重启后界面仍显示「已更新，重启生效」，
+  版本对上之后自动消失。
 
 ### DSH 版本适配（准备）
 
@@ -16,7 +23,15 @@
 - 新增 `src/host/dsh/tools.js`：工具注册改为「如实报告挂上几个」。0.3 上 `register` 被移除时不再静默跳过（旧写法会让 Agent 一个工具都没有，界面上却一切正常）。
 - 宿主 10 处 `HOST_CTX.get(...)` 统一走 `serviceOf()`，吞掉 0.3 统一化后的服务访问异常。
 - 新增 `COMPATIBILITY.md`：两个目标版本（0.2.2-rc.5 / 0.3.0-alpha.1）逐项状态、engines 语义陷阱、靶场步骤。
-- **未完成**：0.3 的 `ToolRegistry` 注册未实现；客户端 `dsh.client.inject` 与产物形态未动（改了会影响 0.2.x 加载）。
+- **未完成**：0.3 的 `ToolRegistry` 注册未实现（`tools.js` 里会明确报「没挂全」）；客户端 `dsh.client.inject` 与产物形态未动（改了会影响 0.2.x 加载）。
+
+### 文档与仓库
+
+- README 重写：截图、能力速览、安装与上手；深入内容拆到 `docs/`（使用指南 / 架构 / 开发 / 边界）。
+- 新增 `.github/`：Issue 表单、PR 模板、CI（构建产物与源码一致性 + 纯逻辑自测）。
+- 新增 `tools/preview-static.mjs`：不启动 DSH 也能看界面；`tools/make-readme-shots.mjs` 生成 README 截图。
+- 修正符号面板数字（261 个符号 / 10 个分组）。
+- README 与 `COMPATIBILITY.md` 注明：npm 上的 `dsh-mindmap` 是另一个项目，本插件只从 GitHub 分发。
 
 ## 1.0.0 — 2026-12-13
 

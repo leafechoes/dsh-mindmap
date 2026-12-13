@@ -28,6 +28,7 @@ import { masteryStats } from '../client/learn.js'
 import { BRANCH_NAMES } from '../client/edges.js'
 import { normalizeDoc as normalizeDrawing } from '../client/draw/model.js'
 import { probeCtx, serviceOf, summarize } from './dsh/capability.js'
+import { applyUpdate, checkUpdate, currentState, loadState, reconcile } from './update.js'
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DATA = join(PKG_ROOT, 'data')
@@ -2107,6 +2108,24 @@ async function handleApi(req, res) {
     return
   }
 
+  // 更新检查：挑 GitHub 上**适配当前 DSH 线**的最新一版（靠读那个 tag 的 engines.dsh 判断）
+  if (method === 'GET' && route === '/update/check') {
+    const payload = await checkUpdate({
+      pkgRoot: PKG_ROOT,
+      profileDir: process.env.DSH_PROFILE_DIR,
+      caps: DSH_CAPS,
+      force: url.searchParams.get('force') === '1',
+    })
+    payload.state = reconcile(payload.state, payload.current) || { phase: 'idle' }
+    sendJson(res, payload)
+    return
+  }
+  // 更新进度：安装那一下可能把插件自己换掉，所以只读落盘状态，不依赖内存
+  if (method === 'GET' && route === '/update/state') {
+    sendJson(res, currentState())
+    return
+  }
+
   if (method === 'GET' && route === '/maps') {
     sendJson(res, await listMaps())
     return
@@ -2229,6 +2248,21 @@ async function handleApi(req, res) {
   }
   const payload = await readBody(req)
   switch (route) {
+    case '/update/apply':
+      // 立刻返回状态；真正的安装在后台跑（它可能触发插件重载，把这次响应打断）
+      sendJson(
+        res,
+        await applyUpdate({
+          ctx: HOST_CTX,
+          pkgRoot: PKG_ROOT,
+          profileDir: process.env.DSH_PROFILE_DIR,
+          dataDir: DATA,
+          caps: DSH_CAPS,
+          version: String(payload.version || ''),
+          tag: String(payload.tag || ''),
+        }),
+      )
+      return
     case '/map/create':
       sendJson(res, await createMap(payload.title, payload.group))
       return
@@ -2665,6 +2699,8 @@ export function apply(ctx) {
   // 那时代码要按「有什么」分支，不是按「版本号是几」分支（见 dsh/capability.js）。
   DSH_CAPS = probeCtx(ctx)
   logLine('DSH 能力 ' + summarize(DSH_CAPS))
+  // 上次更新的状态落在 data/update.json：重启后要靠它把「已经装好、要重启」讲清楚
+  loadState(DATA).catch(() => {})
   // 宿主服务起来之后，把已有会话补挂进各自的工作区（左侧列表分组）
   setTimeout(() => {
     repairWorkspacesOnBoot().catch(() => {})

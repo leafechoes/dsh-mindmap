@@ -148,6 +148,23 @@ Copy-Item D:\DSH-Data\plugins\dsh-mindmap D:\DSH-Data\plugins\dsh-mindmap-030 -R
 
 ---
 
+## 自更新：为什么分三档
+
+插件自己检查更新、自己装（`src/host/update.js`）。能走哪条路取决于宿主的 `pluginManager` 有什么：
+
+| 宿主 | 可用方法 | 在插件里表现为 |
+|---|---|---|
+| **0.2.1-rc.5** | `installBundle` `removeBundle` `setPluginEnabled` … | 只能走 `installBundle(spec#新tag)`；**没有版本号校验**，也就是“不保证你装的是更高的版本” |
+| **0.2.2-rc.5+** | 多出 `updateBundle` `planGitUpdate` `listVersions` | 走官方 `updateBundle(name, version)`；它内部用 `semver.gt(version, 已装)` 卡住，**版本号必须严格递增**，否则直接拒绝 |
+| `link:` / `file:` 安装 | —— | 不提供更新按钮（本地开发链接，更新 = 改代码） |
+
+两条由此推出的规矩：
+
+1. **每次发版都要改 `package.json` 的 `version` 并打 tag**，否则 0.2.2+ 的官方更新路径会拒绝（它比的是版本号，不是 commit）。
+2. 更新装完**必须重启宿主**——宿主代码只在 DSH 启动时加载。状态落在 `data/update.json`，重启后新实例据此显示「已更新，重启生效」。
+
+---
+
 ## 分发与命名（不是版本问题，但会让人装错）
 
 npm 上的 `dsh-mindmap` **是另一个项目**（`guhanfei-ai/dsh-mindmap`，也是 DSH 的导图插件，MIT，独立维护）。

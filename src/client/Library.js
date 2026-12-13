@@ -6,6 +6,7 @@ import { listMaps, createMap, renameMap, copyMap, deleteMap, restoreMap, purgeMa
 import { Icon, ToolButton, Modal, TextField } from './ui.js'
 import { nativeSurface } from './theme.js'
 import { useEnv } from './env/index.js'
+import UpdateBadge from './Update.js'
 
 const BG = '#0e0f13'
 const PANEL = '#15161c'
@@ -161,6 +162,7 @@ export default function Library({ onOpen }) {
           h('option', { value: 'created', style: { background: MENU.bg, color: MENU.fg } }, '按创建时间'),
         ),
         h('div', { style: { flex: '1 1 auto' } }),
+        h(UpdateBadge),
         h(ToolButton, { label: '回收站' + (state.trash.length ? ' (' + state.trash.length + ')' : ''), active: showTrash, onClick: () => setShowTrash((v) => !v) }),
         h(ToolButton, { icon: 'redo', title: '刷新', onClick: refresh }),
       ),

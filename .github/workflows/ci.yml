@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建
+        run: node tools/build.mjs
+
+      - name: lib/ 应与 src/ 一致
+        run: |
+          if ! git diff --exit-code --stat -- lib; then
+            echo "::error::lib/ 和 src/ 不同步——本地跑 node tools/build.mjs 后把 lib/ 一起提交"
+            exit 1
+          fi
+
+      - name: 纯逻辑自测
+        run: |
+          node tools/test-plan.mjs
+          node tools/test-learn.mjs
+          node tools/test-symbols.mjs
+          node tools/test-chat.mjs
+          node tools/test-sections.mjs
+          node tools/test-usage.mjs

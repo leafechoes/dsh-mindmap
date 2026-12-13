@@ -1,0 +1,43 @@
+name: 功能建议
+description: 想要一个新能力，或者觉得哪里用起来别扭
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        说清楚「你在做什么、卡在哪」比「加个按钮」有用得多。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的情况
+      description: 现在的做法是什么？哪里不顺手？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你希望怎样
+      description: 具体到操作路径更好，比如「右键卡片 → 导出这张卡的分支」
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 还有别的办法吗
+      description: 你现在怎么绕过这个问题
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: 大概属于哪块
+      options:
+        - 画布 / 卡片 / 连线
+        - 材料导入与生成
+        - AI 会话 / 解释
+        - 学习与复习
+        - 导出与数据
+        - 安装与兼容性
+        - 其它
+    validations:
+      required: true

@@ -1,0 +1,68 @@
+name: Bug 反馈
+description: 某个功能不能用了，或者和预期不一样
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。把版本号和复现步骤写全，定位会快很多。
+        如果涉及素材或截图，请确认里面没有你的私人资料。
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      description: 设置 → 关于，或命令行 `dsh --version`
+      placeholder: 0.2.1-rc.5
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 「插件」面板里 dsh-mindmap 那一行的版本号
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 出了什么问题
+      description: 实际看到什么、你期望看到什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开导图库
+        2. 新建一张图，写一张带公式的卡
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 相关的一段 `data/logs/agent.log`，或界面截图（脱敏后再贴）
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我装的是最新版本，并且重启过宿主
+        - label: 这个问题和 DSH 本身无关（或已单独确认）

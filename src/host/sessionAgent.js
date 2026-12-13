@@ -383,11 +383,14 @@ export function createSessionAgents(host) {
   /**
    * 让「这张图选的模型」对真会话的请求生效。
    *
-   * 宿主没有公开的「只改这条会话」的接口：`sessionController.selectModel` 会顺手把**宿主全局默认**
-   * 也改成它（那是主对话的默认模型，不能被导图带着走）。所以这里照宿主自己 installModelSelection
-   * 的写法，在这条 Agent 的 scope 上装两个 waterfall：
+   * 0.3+ 有公开的 `agent.model.select()`（只改这条 Agent，不碰宿主全局默认），
+   * 真正的切换走 `applyModelToAgent()`；这里只留两个只读/兜底的 waterfall：
    *   · 拼提示词时把 provider/model 写进 variables（让提示词里看到的路由和请求一致）；
-   *   · 请求时覆盖路由与推理档。
+   *   · 请求时覆盖路由与推理档 —— **仅 0.2.x**。0.3 的 `agent/request` 会对改过
+   *     provider/model 的返回值判成冲突直接抛错，所以那一支在 0.3 上只放行不改。
+   * 0.2.x 没有 `agent.model`：`sessionController.selectModel` 会顺手把**宿主全局默认**
+   * 也改成它（那是主对话的默认模型，不能被导图带着走），所以老宿主照宿主自己
+   * installModelSelection 的写法，用请求覆盖把选择压上去。
    * 两个都 `prepend: true`：waterfall 里注册在前的那层最后收尾，这样即使宿主自己先装了
    * 会话级选择钩子（比如用户在 DSH 主界面给这条会话点过模型），**导图的选择仍然最后生效**。
    * 老宿主没有这些事件时 on 会抛 / 不触发；包在 try 里，失败就只靠建会话时的 agentOptions。
@@ -410,6 +413,10 @@ export function createSessionAgents(host) {
         const resolved = await next()
         const selected = selection.assembled
         if (!selected) return resolved
+        // 0.3 起 Agent 上有 model.select()：选择已经钉在 agent.model 上，这一支再改
+        // provider/model 会被宿主判成冲突而抛错，所以只放行、不改。
+        const model = state.handle?.agent?.model
+        if (model && typeof model.select === 'function') return resolved
         const { reasoningEffort: _inherited, ...rest } = resolved
         return {
           ...rest,
@@ -436,10 +443,40 @@ export function createSessionAgents(host) {
     state.selected = signature
     state.selection = state.selection || { current: undefined, assembled: undefined }
     state.selection.current = { ...selection }
+    // 0.3+：先落到 agent.model 上（它自己会写 model/selection，去重），别再补一条
+    if (applyModelToAgent(state, selection)) return
     try {
       state.handle?.agent?.session?.append?.('model/selection', { ...selection })
     } catch {
       /* 记不进历史也不影响请求覆盖 */
+    }
+  }
+
+  /**
+   * 把选择落到这条 Agent 上，按宿主能力分两条路：
+   *
+   *   0.3+  `agent.model.select()`（0.3 才有的 AgentModel，0.2.1 的 Agent 上没有 `model` 字段）
+   *         —— 记进会话，并在下一次 step 准备之前生效。**0.3 必须走这条**：
+   *         0.3 的 `agent/request` 会把「改过 provider/model」的返回值判成冲突直接抛错
+   *         （`… use agent.model.select() before step preparation`），所以不能再靠覆盖请求。
+   *   0.2.x 返回 false，调用方照旧补 `model/selection` + 用 `agent/request` 覆盖。
+   *
+   * @returns 是否已经用 `select()` 落好
+   */
+  function applyModelToAgent(state, selection) {
+    const model = state.handle?.agent?.model
+    if (!model || typeof model.select !== 'function') return false
+    if (!selection?.provider || !selection?.model) return false
+    try {
+      model.select({
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+      })
+      return true
+    } catch (error) {
+      host.log?.('写模型选择失败: ' + String(error?.message || error))
+      return false
     }
   }
 
@@ -1742,7 +1779,9 @@ export function createSessionAgents(host) {
     if (choice.effort) selection.reasoningEffort = choice.effort
     state.effort = choice.effort || ''
     commitSelection(state, selection)
-    return Boolean(state.selectionHooked)
+    // 0.3 的切换走 agent.model.select()，与「waterfall 装没装上」无关
+    const applied = typeof state.handle.agent.model?.select === 'function'
+    return Boolean(state.selectionHooked) || applied
   }
 
   function dispose() {

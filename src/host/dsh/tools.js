@@ -1,13 +1,15 @@
 /**
  * 把一组工具挂到「这一条 Agent」上，并把「到底挂上没有」如实报回去。
  *
- * 两代接口：
- *   0.2.x  agentCtx.get('tools').register(definition)          ← 现在的插件走这条
- *   0.3.x  register() 被移除，改成 ToolRegistry + set(agent, names)
- *          （官方升级指南 v0.2.3-alpha.2 / tool-registry-roots）← 本插件还没适配
+ * 两代都走同一个入口：`agentCtx.get('tools').register(definition)`。
+ *   0.2.x  ToolsService.register          —— 注册进调用方 scope
+ *   0.3.x  ToolsService.register（仍在）+ 根注册表 setRoot
+ *          —— 语义一样：注册进调用方 scope，只是 0.3 下还要有根注册表挂载着
+ *   （实测 dsh-tools@0.3.0-alpha.1 与 @0.3.0-rc.1 的 ToolsService 都有 register，
+ *     之前的交接文档写「0.3 移除了 register」是错的；只有 get/getAll 时才走下面的兜底）
  *
  * 为什么不在找不到 register 时静默跳过：
- *   旧写法是 `if (tools?.register) { … }`。到了 0.3.0-rc.x 上 register 没了，
+ *   旧写法是 `if (tools?.register) { … }`。真到了只剩 get/getAll 的宿主上，
  *   这个 if 会让 Agent **一个工具都没有**，而界面上一切正常、没有报错，
  *   只是 AI 一直说「我看不到导图」。所以这里把结果交回调用方，让它记一条日志。
  */
@@ -46,10 +48,10 @@ export function installAgentTools(agentCtx, definitions) {
     return report
   }
 
-  // 0.3.x 的根注册表：认得出来，但还没接。**不要假装成功**。
+  // 只剩 get/getAll（没有 register）的宿主：认得出来，但接不上。**不要假装成功**。
   if (typeof tools.set === 'function' || typeof tools.get === 'function' || typeof tools.getAll === 'function') {
     report.mode = 'registry'
-    report.reason = 'DSH 0.3 的工具注册改成了 ToolRegistry，本插件还没接上；这几个工具没装上'
+    report.reason = '这个宿主的 tools 服务上没有 register（只剩 get/getAll），本插件接不上；这几个工具没装上'
     return report
   }
 

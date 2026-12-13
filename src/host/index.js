@@ -3132,10 +3132,15 @@ export function apply(ctx) {
   }, 2500)
   // 插件卸载/热重载时把这条插件建出来的会话 Agent 拆掉（会话本身留在宿主里，下次 resume）
   ctx.effect(() => () => SESSION_AGENTS?.dispose())
+  // 0.3 起 webServer 的路由默认「必须鉴权」（WebRoute.auth 不写就等于 required）：
+  // 插件的界面、验收预览页、tools/verify-*.mjs 都是直接 fetch 这几条路径的，
+  // 不显式声明 anonymous 的话，升级后表现是「界面能打开、数据全 401」。
+  // 0.2.x 的 register() 只读 kind/path/handler，多出来的字段会被忽略，所以一套代码喂两代。
   ctx.effect(() =>
     ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-mindmap/preview',
+      auth: 'anonymous',
       handler: (req, res) => {
         readFile(join(STATIC, 'preview.html'))
           .then((html) => {
@@ -3150,6 +3155,7 @@ export function apply(ctx) {
     ctx.webServer.register({
       kind: 'prefix',
       path: API,
+      auth: 'anonymous',
       handler: (req, res) => {
         handleApi(req, res).catch((error) => {
           try {
@@ -3165,13 +3171,13 @@ export function apply(ctx) {
     ctx.webServer.register({
       kind: 'prefix',
       path: STATIC_PATH,
+      auth: 'anonymous',
       handler: (req, res) => {
         handleStatic(req, res).catch(() => {})
       },
     }),
   )
 }
-
 
 
 

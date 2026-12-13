@@ -1,6 +1,7 @@
 # dsh-mindmap
 
 [![DSH](https://img.shields.io/badge/DSH-0.2.1--rc.5-5b76c0)](#兼容性)
+[![CI](https://github.com/leafechoes/dsh-mindmap/actions/workflows/ci.yml/badge.svg)](https://github.com/leafechoes/dsh-mindmap/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/leafechoes/dsh-mindmap?display_name=tag)](https://github.com/leafechoes/dsh-mindmap/releases)
 

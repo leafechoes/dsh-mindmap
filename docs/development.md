@@ -86,13 +86,13 @@ node tools/make-readme-shots.mjs
 ```bash
 git add -A
 git commit -m "feat: …"
-git tag -a v1.0.1 -m "v1.0.1"
+git tag -a v1.0.2 -m "v1.0.2"
 git push --follow-tags
-gh release create v1.0.1 --title "v1.0.1" --notes-file /tmp/notes.md
+gh release create v1.0.2 --title "v1.0.2" --notes-file /tmp/notes.md
 ```
 
 用户更新到指定版本：
 
 ```powershell
-dsh plugin --profile desktop add github:leafechoes/dsh-mindmap#v1.0.1
+dsh plugin --profile desktop add github:leafechoes/dsh-mindmap#v1.0.2
 ```

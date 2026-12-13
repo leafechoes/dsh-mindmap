@@ -133,7 +133,7 @@ const plan = {
 
     // 5 · 材料与 Agent
     { key: 's5', text: '## 材料 → 导图 → Agent', level: 2 },
-    { key: 's5a', parent: 's5', text: '右上角「**材料**」收 md / Word / PPT / PDF / 图片 / 视频', tags: ['推导'] },
+    { key: 's5a', parent: 's5', text: '右上角「**材料**」收 md / Word / PPT / PDF / 图片（视频暂不支持，下一版再做）', tags: ['推导'] },
     { key: 's5b', parent: 's5', text: '点「生成导图」：它读材料、出结构，直接把卡片和连线落到画布上' },
     { key: 's5c', parent: 's5', text: '「**AI 对话**」里能直接让它改图：「把第三节拆细」「给这张补个例子」' },
 

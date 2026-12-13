@@ -1,6 +1,6 @@
 {
   "name": "dsh-mindmap",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "思维导图：把学习材料变成可编辑的知识图（黑底网格画布 / 卡片式知识树）",
@@ -40,11 +40,16 @@
     "templates",
     "icon.svg",
     "cordis.patch.yml",
-    "COMPATIBILITY.md"
+    "COMPATIBILITY.md",
+    "tools/material_parse.py",
+    "tools/crop_image.py",
+    "tools/pyruntime",
+    "tools/setup-python.mjs"
   ],
   "scripts": {
     "build": "node tools/build.mjs",
     "setup:test": "node tools/browser.mjs --install-shell",
+    "setup:python": "node tools/setup-python.mjs",
     "test:clean": "node tools/browser.mjs --kill-orphans"
   },
   "devDependencies": {

@@ -60,7 +60,8 @@ export function buildPrompt({ context, materials, instruction }) {
     parts.push(
       '【图解素材】材料里的图已随消息附上，按顺序编号为 1..' +
         Math.min(MAX_IMAGES, materials.flatMap((m) => m.images).length) +
-        '；按图片内容挑对口的，在卡片里用 figure 引用。没把握就留 null，不要硬配。',
+        '；按图片内容挑对口的，在卡片里用 figure 引用。没把握就留 null，不要硬配。' +
+        '水印、纯色块、logo、看不清内容的图一律留 null——放这种图会误导读者。',
     )
     parts.push('')
   }

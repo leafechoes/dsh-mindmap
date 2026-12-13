@@ -47,12 +47,12 @@ process.on('exit', () => {
 
 /* ---------------------------------------------------- 1. 格式白名单 */
 
-check('白名单里 16 种格式', MATERIAL_EXTS.length === 16, 'len=' + MATERIAL_EXTS.length)
+check('白名单里 13 种格式', MATERIAL_EXTS.length === 13, 'len=' + MATERIAL_EXTS.length)
 check('文档类都在', ['.md', '.txt', '.docx', '.pptx', '.pdf'].every((e) => MATERIAL_EXTS.includes(e)), MATERIAL_EXTS.join(' '))
 check('图片都在（不含 bmp）', ['.png', '.jpg', '.jpeg', '.webp', '.gif'].every((e) => MATERIAL_EXTS.includes(e)) && !MATERIAL_EXTS.includes('.bmp'))
-check('视频都在', ['.mp4', '.mov', '.webm'].every((e) => MATERIAL_EXTS.includes(e)))
+check('视频暂不支持（下一版再接）', ['.mp4', '.mov', '.webm'].every((e) => !MATERIAL_EXTS.includes(e)))
 check('accept 就是白名单拼起来的', MATERIAL_ACCEPT === MATERIAL_EXTS.join(','), MATERIAL_ACCEPT.slice(0, 40) + '…')
-check('提示文案里点名每种材料', ['md', 'txt', 'Word', 'PPT', 'PDF', '图片', '视频'].every((w) => MATERIAL_LABEL.includes(w)), MATERIAL_LABEL)
+check('提示文案里点名每种材料', ['md', 'txt', 'Word', 'PPT', 'PDF', '图片'].every((w) => MATERIAL_LABEL.includes(w)), MATERIAL_LABEL)
 check('文件选择框不吃 zip', !isMaterialFile('作业.zip') && !isMaterialFile('a.exe') && !isMaterialFile('x.psd'))
 check('大小写不敏感', isMaterialFile('讲义.PDF') && isMaterialFile('图.JPG') && isMaterialFile('笔记.MD'))
 check('没有扩展名的不吃', !isMaterialFile('README') && !isMaterialFile(''))

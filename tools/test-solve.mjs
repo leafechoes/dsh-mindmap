@@ -159,12 +159,14 @@ for (const style of LAYOUT_STYLES) {
   }
   check('排版 ' + style.id + '：卡片两两不重叠', bad === '', bad)
 }
-// 「向右展开」里根卡在 0 列：答案卡若被当成第二个根，x 就会是 0
+// 「向右展开」里答案卡会借题目卡的位置切成子卡；没有那条解答支线时它不借位
 const rightPos = layoutCards('right', layoutCards_.map((c) => ({ ...c })), layoutEdges, sizes)
-check('向右展开：答案卡不是独立的根（不在 0 列）', rightPos.get('a1').x > 0, 'x=' + rightPos.get('a1').x)
+check('向右展开：答案卡不是独立的根（排在根右边）', rightPos.get('a1').x > 0, 'x=' + rightPos.get('a1').x)
 check('向右展开：答案卡在题目卡右边一列', rightPos.get('a1').x > rightPos.get('q1').x, rightPos.get('q1').x + ' → ' + rightPos.get('a1').x)
 const orphanPos = layoutCards('right', layoutCards_.map((c) => ({ ...c })), layoutEdges.filter((e) => e.id !== 'b1'), sizes)
-check('没有解答支线时它才退回独立根（对照组）', orphanPos.get('a1').x === 0, 'x=' + orphanPos.get('a1').x)
+// 2026-12-13 起：没有连线的散卡不再被「当成一根从头排」（那样会把它从原地搬走），
+// 而是留在自己原来的位置（a1 的 x 就是夹具里的 1180，整张图的最小 x 是根卡的 0）
+check('没有解答支线时它不借题目的位置（留在原地）', orphanPos.get('a1').x === layoutCards_.find((c) => c.id === 'a1').x, 'x=' + orphanPos.get('a1').x)
 
 /* ---------------------------------------------------- 5. solveRole */
 

@@ -20,3 +20,7 @@ desktop.ini
 # 本机临时
 /tmp/
 .DS_Store
+
+# Python 缓存（解析器被 import 时生成）
+__pycache__/
+*.pyc

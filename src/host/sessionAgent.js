@@ -358,13 +358,89 @@ export function createSessionAgents(host) {
     }
   }
 
-  function modelOptions(state) {
-    const selection = service('agentDefaultModel')?.currentSelection?.() || {}
-    const out = { provider: selection.provider, model: selection.model }
-    // deepseek-flash 在 max effort 下会把 token 预算烧在推理上，正文可能为空；
-    // 这里默认关推理，质量不够时把 agent.json 的 effort 改成 'high' 再试。
-    if (state?.effort) out.reasoningEffort = state.effort
+  /**
+   * 这一轮用什么模型 / 想多深。
+   * 每张图的选择在 `mindmap/model.json`（host.modelChoice）；没有就退回宿主默认模型 +
+   * 这张图旧绑定里的 effort（早期 agent.json 只有一个 effort 字段，别丢）。
+   */
+  async function modelOptions(id, state) {
+    let choice = null
+    try {
+      choice = await host.modelChoice?.(id)
+    } catch {
+      choice = null
+    }
+    const fallback = service('agentDefaultModel')?.currentSelection?.() || {}
+    const out = {
+      provider: (choice && choice.provider) || fallback.provider,
+      model: (choice && choice.model) || fallback.model,
+    }
+    const effort = (choice && choice.effort) || state?.effort
+    if (effort) out.reasoningEffort = effort
     return out
+  }
+
+  /**
+   * 让「这张图选的模型」对真会话的请求生效。
+   *
+   * 宿主没有公开的「只改这条会话」的接口：`sessionController.selectModel` 会顺手把**宿主全局默认**
+   * 也改成它（那是主对话的默认模型，不能被导图带着走）。所以这里照宿主自己 installModelSelection
+   * 的写法，在这条 Agent 的 scope 上装两个 waterfall：
+   *   · 拼提示词时把 provider/model 写进 variables（让提示词里看到的路由和请求一致）；
+   *   · 请求时覆盖路由与推理档。
+   * 两个都 `prepend: true`：waterfall 里注册在前的那层最后收尾，这样即使宿主自己先装了
+   * 会话级选择钩子（比如用户在 DSH 主界面给这条会话点过模型），**导图的选择仍然最后生效**。
+   * 老宿主没有这些事件时 on 会抛 / 不触发；包在 try 里，失败就只靠建会话时的 agentOptions。
+   */
+  function installSelection(agentCtx, state) {
+    const selection = state.selection || (state.selection = { current: undefined, assembled: undefined })
+    if (!agentCtx || typeof agentCtx.on !== 'function') return false
+    try {
+      agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+        const selected = selection.current
+        const assembled = await next()
+        selection.assembled = selected
+        if (!selected) return assembled
+        return {
+          ...assembled,
+          variables: { ...(assembled.variables || {}), provider: selected.provider, model: selected.model },
+        }
+      }, { prepend: true })
+      agentCtx.on('agent/request', async (_payload, next) => {
+        const resolved = await next()
+        const selected = selection.assembled
+        if (!selected) return resolved
+        const { reasoningEffort: _inherited, ...rest } = resolved
+        return {
+          ...rest,
+          provider: selected.provider,
+          model: selected.model,
+          ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }),
+        }
+      }, { prepend: true })
+      return true
+    } catch (error) {
+      host.log?.('安装模型选择失败: ' + String(error?.message || error))
+      return false
+    }
+  }
+
+  /**
+   * 记下这一轮该用的路由：更新内存里的选择（下一次请求立刻生效），
+   * 同时往会话里补一条 `model/selection`（DSH 自己的模型选择器也用这个事件，durable、可显示）。
+   * 签名没变就不重复写；`session.append` 不可用也不影响请求覆盖。
+   */
+  function commitSelection(state, selection) {
+    const signature = [selection.provider || '', selection.model || '', selection.reasoningEffort || ''].join('|')
+    if (state.selected === signature) return
+    state.selected = signature
+    state.selection = state.selection || { current: undefined, assembled: undefined }
+    state.selection.current = { ...selection }
+    try {
+      state.handle?.agent?.session?.append?.('model/selection', { ...selection })
+    } catch {
+      /* 记不进历史也不影响请求覆盖 */
+    }
   }
 
   async function bindingFile(id) {
@@ -1053,7 +1129,9 @@ export function createSessionAgents(host) {
     }
   }
 
-  function installScope(agentCtx, id, state) {
+  function installScope(agentCtx, id, state, agent) {
+    // 模型选择：装在这条 Agent 自己的 scope 上（宿主的 setup 第二个参数就是 agent）
+    state.selectionHooked = installSelection((agent && agent.ctx) || agentCtx, state)
     // 工具挂到「这一条 Agent」上。0.2.x 走 tools.register；0.3.x 的注册表还没适配，
     // 这里拿到的是「装上了几个」，没装全就记一条日志——不能像旧写法那样静默跳过
     // （静默跳过的后果是 AI 一个工具都没有，界面上却一切正常）。见 dsh/tools.js。
@@ -1122,11 +1200,22 @@ export function createSessionAgents(host) {
       sessionId: '',
       turns: Number(binding.turns) || 0,
       effort: binding.effort || 'off',
+      // 当前选择：建会话前就填好，setup 里的请求覆盖会读它
+      selection: { current: undefined, assembled: undefined },
       // 这条会话里已经发过图的路径：同一张图不重复发（历史里已经有一份，再发只是白花 token）
       figuresSent: new Set(),
     }
-    const agentOptions = modelOptions(state)
-    const setup = (agentCtx) => installScope(agentCtx, id, state)
+    const agentOptions = await modelOptions(id, state)
+    // agent.json 里的 effort 跟着实际选择走：万一 model.json 被删，下一次还能沿用同一档
+    if (agentOptions.reasoningEffort) state.effort = agentOptions.reasoningEffort
+    if (agentOptions.provider && agentOptions.model) {
+      state.selection.current = {
+        provider: agentOptions.provider,
+        model: agentOptions.model,
+        ...(agentOptions.reasoningEffort ? { reasoningEffort: agentOptions.reasoningEffort } : {}),
+      }
+    }
+    const setup = (agentCtx, agent) => installScope(agentCtx, id, state, agent)
 
     if (binding.sessionId) {
       try {
@@ -1171,6 +1260,13 @@ export function createSessionAgents(host) {
       })
       state.turns = 0
     }
+
+    // 借来的活体（resume 撞上写句柄被占）不会走 setup，这里补装一次请求覆盖
+    if (!state.selectionHooked && state.handle?.agent) {
+      state.selectionHooked = installSelection(state.handle.agent.ctx, state)
+    }
+    // 把这张图现在的选择记成这条会话的「下一轮」：新建 / 恢复 / 借用都适用；签名没变不重复写
+    if (state.selection.current) commitSelection(state, state.selection.current)
 
     states.set(id, state)
     await syncTitle(id, state.handle)
@@ -1633,6 +1729,22 @@ export function createSessionAgents(host) {
     return removed
   }
 
+  /**
+   * 用户刚在面板上换了模型 / 思考等级：活着的那条会话立刻切到「下一轮请求」。
+   * 返回 false = 还没建会话、或这条 Agent 上装不了请求覆盖（下次 ensure 会按新选择建/恢复）。
+   */
+  function applyModel(id, choice) {
+    const state = states.get(id)
+    if (!state || !choice) return false
+    if (!state.handle?.agent) return false
+    if (!state.selectionHooked) state.selectionHooked = installSelection(state.handle.agent.ctx, state)
+    const selection = { provider: choice.provider, model: choice.model }
+    if (choice.effort) selection.reasoningEffort = choice.effort
+    state.effort = choice.effort || ''
+    commitSelection(state, selection)
+    return Boolean(state.selectionHooked)
+  }
+
   function dispose() {
     const jobs = []
     for (const id of [...states.keys()]) jobs.push(forget(id))
@@ -1645,6 +1757,7 @@ export function createSessionAgents(host) {
     forget,
     retire,
     restart,
+    applyModel,
     status,
     progress,
     stop,

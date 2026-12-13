@@ -17,12 +17,15 @@ import { mkdir, readFile, writeFile, rename, rm, readdir, stat, copyFile, append
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve, extname, basename, sep, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseMaterial, cropImage, isMaterialFile, MATERIAL_LABEL } from './parse.js'
+import { parseMaterial, cropImage, isMaterialFile, MATERIAL_LABEL, VIDEO_EXTS, VIDEO_UNSUPPORTED } from './parse.js'
 import { buildSections, cutByParagraph, keywordsOf, planChapters, searchTwoTiers } from './sections.js'
 import { ackUsage, addUsage, readUsage, usageView } from './usage.js'
 import { applyPlan, applyCardUpdates, buildContext, buildPrompt, createRunStore, parsePlan, streamText } from './agent.js'
 import { appendChat, chatTotal, listChat, listChatBefore, patchChat, removeChatPair } from './chatStore.js'
 import { createSessionAgents, cardImageRels } from './sessionAgent.js'
+import { chooseMode, effortIds, pickEffort, bumpEffort, SINGLE_SHOT_CHARS } from './genPlan.js'
+import { buildCatalog, defaultEffortFor, findModel, effortsOf, resolveChoice, writeChoice } from './modelChoice.js'
+import { placeNewTrees, isParentEdge } from './treePlace.js'
 import { explainInstruction, learningInstruction, oneShotChatPrompt, oneShotExplainPrompt, auditInstruction, quizInstruction } from './prompts.js'
 import { masteryStats } from '../client/learn.js'
 import { BRANCH_NAMES } from '../client/edges.js'
@@ -117,8 +120,9 @@ async function seedWelcome() {
     const raw = JSON.parse(await readFile(file, 'utf8'))
     const title = String(raw?.title || '欢迎使用')
     await writeIndex({
-      version: 1,
-      maps: [{ id: WELCOME_ID, title, group: '', createdAt: raw?.createdAt || now, updatedAt: raw?.updatedAt || now, archived: false }],
+      version: 2,
+      folders: [],
+      maps: [{ id: WELCOME_ID, title, group: '', folderId: '', createdAt: raw?.createdAt || now, updatedAt: raw?.updatedAt || now, archived: false }],
       trash: [],
     })
     return true
@@ -132,8 +136,9 @@ async function seedWelcome() {
   const { core } = normalizeDoc({ ...raw, id: WELCOME_ID, createdAt: now }, WELCOME_ID, '欢迎使用')
   await writeDocFile(WELCOME_ID, packDoc(core))
   await writeIndex({
-    version: 1,
-    maps: [{ id: WELCOME_ID, title: core.title, group: '', createdAt: now, updatedAt: now, archived: false }],
+    version: 2,
+    folders: [],
+    maps: [{ id: WELCOME_ID, title: core.title, group: '', folderId: '', createdAt: now, updatedAt: now, archived: false }],
     trash: [],
   })
   return true
@@ -146,21 +151,110 @@ async function ensureDirs() {
   if (existsSync(INDEX)) return
   seedTask = seedTask || seedWelcome().catch(() => false)
   await seedTask
-  if (!existsSync(INDEX)) await writeFile(INDEX, JSON.stringify({ version: 1, maps: [], trash: [] }, null, 2), 'utf8')
+  if (!existsSync(INDEX)) await writeFile(INDEX, JSON.stringify({ version: 2, folders: [], maps: [], trash: [] }, null, 2), 'utf8')
+}
+
+/**
+ * 文件夹（`index.json` v2 的 `folders`）。
+ *
+ * 旧的 `map.group` 只是一个 40 字的字符串，只在列表里当小标题；这一版换成真正的文件夹：
+ * 可嵌套、可改名/删除/拖拽。`group` 字段继续写（老版本插件和导出还认它），
+ * 但界面只读 `folderId`。老数据在 readIndex 里就地推导、**不额外写盘**：
+ * 第一次有写操作时自然落成 v2（tmp + rename 原子写）。
+ */
+function isFolderId(id) {
+  return /^f_[a-z0-9]+$/.test(String(id || ''))
+}
+
+/** 老数据没有 id：同名 group 必须每次都推出同一个文件夹 id，否则每读一次就多一个空文件夹。 */
+function folderIdForName(name) {
+  return 'f_' + createHash('sha1').update('group:' + name).digest('hex').slice(0, 8)
+}
+
+function cleanFolderName(name) {
+  const text = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+  if (!text) throw new Error('文件夹名不能为空')
+  return text
+}
+
+/**
+ * 把磁盘上的 folders + maps 收拾成能渲染的形状：
+ *  - 老 `group` 字符串 → 根文件夹（同名合并）；
+ *  - `parentId` 指向不存在的文件夹、或链条成环 → 提回根目录（宁可少一层，也不能让列表渲染不出来）。
+ */
+function normalizeIndex(parsed) {
+  const now = new Date().toISOString()
+  const folders = []
+  const byId = new Map()
+  for (const item of Array.isArray(parsed.folders) ? parsed.folders : []) {
+    if (!item || !isFolderId(item.id) || byId.has(item.id)) continue
+    const colorIdx = Number(item.colorIdx)
+    const folder = {
+      id: item.id,
+      name: String(item.name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || '未命名文件夹',
+      parentId: isFolderId(item.parentId) ? item.parentId : '',
+      colorIdx: Number.isFinite(colorIdx) ? Math.abs(Math.trunc(colorIdx)) % 8 : folders.length % 8,
+      createdAt: item.createdAt || now,
+    }
+    folders.push(folder)
+    byId.set(folder.id, folder)
+  }
+
+  const maps = (Array.isArray(parsed.maps) ? parsed.maps : []).map((map) => ({ ...map }))
+  for (const map of maps) {
+    // 已经有 folderId（新数据）：只做有效性校验，空字符串是合法的「未分类」。
+    // 不能回落到 group —— 否则把图移出文件夹后，旧 group 会把它又挪回去。
+    if (Object.prototype.hasOwnProperty.call(map, 'folderId')) {
+      if (!isFolderId(map.folderId) || !byId.has(map.folderId)) map.folderId = ''
+      continue
+    }
+    const name = String(map.group || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    if (!name) {
+      map.folderId = ''
+      continue
+    }
+    let folder = folders.find((f) => !f.parentId && f.name === name)
+    if (!folder) {
+      const id = folderIdForName(name)
+      folder = byId.get(id) || { id, name, parentId: '', colorIdx: folders.length % 8, createdAt: map.createdAt || now }
+      if (!byId.has(folder.id)) {
+        folders.push(folder)
+        byId.set(folder.id, folder)
+      }
+    }
+    map.folderId = folder.id
+  }
+
+  for (const folder of folders) {
+    if (folder.parentId && !byId.has(folder.parentId)) folder.parentId = ''
+    let cursor = folder.parentId ? byId.get(folder.parentId) : null
+    let hops = 0
+    while (cursor && hops < 64) {
+      if (cursor.id === folder.id) {
+        folder.parentId = ''
+        break
+      }
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : null
+      hops += 1
+    }
+    if (hops >= 64) folder.parentId = ''
+  }
+
+  return {
+    version: 2,
+    folders,
+    maps,
+    trash: Array.isArray(parsed.trash) ? parsed.trash : [],
+  }
 }
 
 async function readIndex() {
   await ensureDirs()
   try {
     const raw = await readFile(INDEX, 'utf8')
-    const parsed = JSON.parse(raw)
-    return {
-      version: 1,
-      maps: Array.isArray(parsed.maps) ? parsed.maps : [],
-      trash: Array.isArray(parsed.trash) ? parsed.trash : [],
-    }
+    return normalizeIndex(JSON.parse(raw))
   } catch {
-    return { version: 1, maps: [], trash: [] }
+    return { version: 2, folders: [], maps: [], trash: [] }
   }
 }
 
@@ -207,16 +301,17 @@ async function listMaps() {
     } catch {
       /* 文件丢了也不该让列表崩 */
     }
-    maps.push({ ...entry, cardCount, stats })
+    maps.push({ ...entry, folderId: entry.folderId || '', cardCount, stats })
   }
-  return { maps, trash: index.trash }
+  return { maps, trash: index.trash, folders: index.folders }
 }
 
-async function createMap(title, group) {
+async function createMap(title, folderId, group) {
   return serial(async () => {
     const index = await readIndex()
     const id = newId()
     const dir = mapDir(id)
+    const target = isFolderId(folderId) && index.folders.some((f) => f.id === folderId) ? folderId : ''
     await mkdir(join(dir, 'assets'), { recursive: true })
     await mkdir(join(dir, 'materials'), { recursive: true })
     await mkdir(join(dir, 'mindmap'), { recursive: true })
@@ -271,17 +366,19 @@ async function createMap(title, group) {
     index.maps.unshift({
       id,
       title: name,
-      group: String(group || '').slice(0, 40),
+      // group 保留给老版本/导出看：没有文件夹时它还是那张图的分组名
+      group: target ? '' : String(group || '').slice(0, 40),
+      folderId: target,
       createdAt: now,
       updatedAt: now,
       archived: false,
     })
     await writeIndex(index)
-    return { id, title: name, doc }
+    return { id, title: name, folderId: target, doc }
   })
 }
 
-async function renameMap(id, title, group) {
+async function renameMap(id, title, folderId, group) {
   return serial(async () => {
     const index = await readIndex()
     const entry = index.maps.find((m) => m.id === id)
@@ -291,7 +388,14 @@ async function renameMap(id, title, group) {
     doc.updatedAt = new Date().toISOString()
     if (entry) {
       entry.title = nextTitle
-      if (group !== undefined) entry.group = String(group || '').slice(0, 40)
+      // folderId 传了就以它为准（'' 也是有效值：移出文件夹）；没传就只改名字
+      if (folderId !== undefined) {
+        entry.folderId = isFolderId(folderId) && index.folders.some((f) => f.id === folderId) ? folderId : ''
+        if (!entry.folderId && group !== undefined) entry.group = String(group || '').slice(0, 40)
+        else entry.group = ''
+      } else if (group !== undefined) {
+        entry.group = String(group || '').slice(0, 40)
+      }
       entry.updatedAt = doc.updatedAt
     }
     await writeDocFile(id, packDoc(doc))
@@ -337,6 +441,7 @@ async function copyMap(id) {
       id: nextId,
       title,
       group: source.group || '',
+      folderId: source.folderId || '',
       createdAt: nextDoc.createdAt,
       updatedAt: nextDoc.updatedAt,
       archived: false,
@@ -367,7 +472,7 @@ async function deleteMap(id) {
     const dirName = id + '__' + Date.now()
     await mkdir(TRASH, { recursive: true })
     await rename(mapDir(id), join(TRASH, dirName))
-    index.trash.unshift({ id, title: entry.title, deletedAt: new Date().toISOString(), dir: dirName })
+    index.trash.unshift({ id, title: entry.title, folderId: entry.folderId || '', deletedAt: new Date().toISOString(), dir: dirName })
     await writeIndex(index)
     return { ok: true }
   })
@@ -383,9 +488,11 @@ async function restoreMap(id) {
     if (existsSync(target)) throw new Error('同名目录已存在，无法恢复')
     await rename(join(TRASH, entry.dir), target)
     index.trash.splice(slot, 1)
-    index.maps.unshift({ id, title: entry.title, group: '', createdAt: entry.deletedAt, updatedAt: entry.deletedAt, archived: false })
+    // 原文件夹还在就放回去，没了就落根目录（不因为文件夹被删过就让图「消失」）
+    const folderId = isFolderId(entry.folderId) && index.folders.some((f) => f.id === entry.folderId) ? entry.folderId : ''
+    index.maps.unshift({ id, title: entry.title, group: '', folderId, createdAt: entry.deletedAt, updatedAt: entry.deletedAt, archived: false })
     await writeIndex(index)
-    return { ok: true, id }
+    return { ok: true, id, folderId }
   })
 }
 
@@ -399,6 +506,110 @@ async function purgeMap(id) {
     await rm(join(TRASH, entry.dir), { recursive: true, force: true })
     await writeIndex(index)
     return { ok: true }
+  })
+}
+
+/* ---------------------------------------------------------------- 文件夹 */
+
+/** 文件夹 id：`f_` + base36，和导图 id 一样只吃小写字母数字（写进 URL/文件名都安全）。 */
+function newFolderId() {
+  return 'f_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
+}
+
+function folderExists(index, id) {
+  return isFolderId(id) && index.folders.some((f) => f.id === id)
+}
+
+async function createFolder(name, parentId) {
+  return serial(async () => {
+    const index = await readIndex()
+    const parent = folderExists(index, parentId) ? parentId : ''
+    const folder = {
+      id: newFolderId(),
+      name: cleanFolderName(name),
+      parentId: parent,
+      colorIdx: index.folders.length % 8,
+      createdAt: new Date().toISOString(),
+    }
+    index.folders.push(folder)
+    await writeIndex(index)
+    return { folder, folders: index.folders }
+  })
+}
+
+async function renameFolder(id, name) {
+  return serial(async () => {
+    const index = await readIndex()
+    const folder = index.folders.find((f) => f.id === id)
+    if (!folder) throw new Error('文件夹不存在')
+    folder.name = cleanFolderName(name)
+    await writeIndex(index)
+    return { folder, folders: index.folders }
+  })
+}
+
+/**
+ * 删除文件夹 = **解散**它：里面的图和子文件夹上移到它的父级，一张图都不删。
+ * 真正删图只能走「删除导图」（进回收站，还能恢复）；这里不提供「连图一起删」，
+ * 免得一次误点把几十张图一起送进回收站。
+ */
+async function deleteFolder(id) {
+  return serial(async () => {
+    const index = await readIndex()
+    const folder = index.folders.find((f) => f.id === id)
+    if (!folder) throw new Error('文件夹不存在')
+    const parent = folder.parentId || ''
+    index.folders = index.folders.filter((f) => f.id !== id)
+    let childFolders = 0
+    for (const item of index.folders) {
+      if (item.parentId !== id) continue
+      item.parentId = parent
+      childFolders += 1
+    }
+    let movedMaps = 0
+    for (const map of index.maps) {
+      if (map.folderId !== id) continue
+      map.folderId = parent
+      movedMaps += 1
+    }
+    await writeIndex(index)
+    return { ok: true, movedMaps, childFolders, folder, folders: index.folders }
+  })
+}
+
+async function moveFolder(id, parentId) {
+  return serial(async () => {
+    const index = await readIndex()
+    const folder = index.folders.find((f) => f.id === id)
+    if (!folder) throw new Error('文件夹不存在')
+    const next = folderExists(index, parentId) ? parentId : ''
+    if (next) {
+      // 不能塞进自己或自己的子孙里（否则整棵子树从树上掉下来，再也点不到）
+      let cursor = index.folders.find((f) => f.id === next)
+      let hops = 0
+      while (cursor && hops < 64) {
+        if (cursor.id === id) throw new Error('不能把文件夹移到它自己里面')
+        cursor = cursor.parentId ? index.folders.find((f) => f.id === cursor.parentId) : null
+        hops += 1
+      }
+    }
+    folder.parentId = next
+    await writeIndex(index)
+    return { ok: true, folder, folders: index.folders }
+  })
+}
+
+/** 挪一张图（拖拽 / 「移动到…」都用它）。'' = 未分类。 */
+async function moveMap(id, folderId) {
+  return serial(async () => {
+    const index = await readIndex()
+    const entry = index.maps.find((m) => m.id === id)
+    if (!entry) throw new Error('导图不存在')
+    entry.folderId = folderExists(index, folderId) ? folderId : ''
+    // 老字段一起清掉：留着旧 group，装回老版本时这张图会被归回原来那个分组
+    entry.group = ''
+    await writeIndex(index)
+    return { ok: true, id, folderId: entry.folderId }
   })
 }
 
@@ -432,6 +643,27 @@ async function saveMap(id, incoming) {
 }
 
 /**
+ * 「这次写入之后排多大范围」——AI 生成 / 加卡写完图都要按真实尺寸排一次，
+ * 但排整张图还是只排新树，取决于它写进来的东西是「另开的树」还是「并进现有体系」：
+ *
+ *   另开的树（`mode:"new"`，且一条边都没连到旧卡）→ 只排这一批新树（客户端把它们
+ *   整块摆到已有内容右边 / 下面，旧卡一个字节不动）；
+ *   并进现有体系（`mode:"merge"`，或有边连到旧卡）→ 整张图重排。
+ *
+ * 返回 null = 整张图；返回 id 数组 = 只排这些卡所在的树。
+ */
+function relayoutScope(applied, oldCards) {
+  if (applied.mode !== 'new') return null
+  const oldIds = new Set((oldCards || []).map((card) => card.id))
+  // 只认「主干 / 解答」这种父子边：一条 related 支线连到旧卡只是关联，不代表并进了那棵树
+  const touchesOld = (applied.edges || []).some(
+    (edge) => isParentEdge(edge) && (oldIds.has(edge.from) || oldIds.has(edge.to)),
+  )
+  if (touchesOld) return null
+  return applied.cards.map((card) => card.id)
+}
+
+/**
  * Agent 改图入口：在同一个串行锁里读→改→写，与用户保存共享 revision 语义。
  * 冲突重试 3 次（正常路径下这里不会被触发，因为写都已经排队了）。
  */
@@ -441,16 +673,23 @@ async function applyPlanToMap(id, plan, options = {}) {
       const current = await readDocFile(id)
       const seen = current.revision
       const applied = applyPlan(current, plan, { context: buildContext(current), images: options.images || [] })
+      // 新长出来的树摆到已有内容右边 / 下面（和排版同一套规则）：只动新卡，旧卡不动
+      placeNewTrees(current.cards || [], applied.cards, applied.edges, current.settings?.layoutStyle)
+      // 新卡位置只是估算：让客户端拿到真实尺寸后再排一次（排完会自己关掉）。
+      // 排整张图还是只排这批新树，见 relayoutScope；`relayout:false` 用于「一张卡贴上去，
+      // 别为了它重排整张图」这类调用（出题、逐片生成）。
+      const settings = { ...(current.settings || {}) }
+      if (options.relayout !== false && applied.cards.length > 0) {
+        const scope = relayoutScope(applied, current.cards)
+        settings.autoLayout = true
+        if (scope && scope.length) settings.autoLayoutIds = scope
+        else delete settings.autoLayoutIds
+      }
       const next = {
         ...current,
         cards: [...(current.cards || []), ...applied.cards],
         edges: [...(current.edges || []), ...applied.edges],
-        // 新卡位置只是估算：让客户端拿到真实尺寸后再排一次（排完会自己关掉）；
-        // 单张解释卡贴着父卡放就行，不要为一张卡重排整张图
-        settings: {
-          ...(current.settings || {}),
-          autoLayout: options.relayout === false ? current.settings?.autoLayout : applied.cards.length > 0 ? true : current.settings?.autoLayout,
-        },
+        settings,
         updatedAt: new Date().toISOString(),
       }
       delete next.revision
@@ -479,6 +718,38 @@ async function applyPlanToMap(id, plan, options = {}) {
       }
     }
     throw new Error('导图连续 3 次被别的写入抢先，先让用户停一下再试')
+  })
+}
+
+/**
+ * 只改「排一次版」这一个意图（不碰卡片）。
+ *
+ * 逐片生成是一片一片写盘的，每片都触发整图重排既慢又会在生成过程中把画面甩来甩去，
+ * 所以那批写入统一用 `relayout:false`，等全部写完再由这里置一次：整张图排一次。
+ */
+async function requestRelayout(id) {
+  return serial(async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = await readDocFile(id)
+      const seen = current.revision
+      if (!(current.cards || []).length) return false
+      const settings = { ...(current.settings || {}), autoLayout: true }
+      delete settings.autoLayoutIds
+      const next = { ...current, settings, updatedAt: new Date().toISOString() }
+      delete next.revision
+      const doc = packDoc(normalizeDoc(next, id, current.title).core)
+      const again = await readDocFile(id)
+      if (again.revision !== seen) continue
+      await writeDocFile(id, doc)
+      const index = await readIndex()
+      const entry = index.maps.find((m) => m.id === id)
+      if (entry) {
+        entry.updatedAt = doc.updatedAt
+        await writeIndex(index)
+      }
+      return doc.revision
+    }
+    return ''
   })
 }
 
@@ -615,6 +886,7 @@ function sessionAgents() {
     applyCardUpdatesToMap,
     listMaterials: loadMaterials,
     readMaterial: (id, material) => readMaterialText(mapDir(id), material),
+    modelChoice: (id) => modelChoiceFor(id),
     materialImages: (id) => listMaterialImages(id),
     cropFigure: (id, rel, crop) => cropFigure(id, rel, crop),
     saveGeneratedAsset: (id, markup) => saveGeneratedAsset(id, markup),
@@ -731,8 +1003,42 @@ async function saveMaterials(id, materials) {
   await writeFile(join(dir, 'materials.json'), JSON.stringify({ version: 1, materials }, null, 2), 'utf8')
 }
 
+/**
+ * 记下「这份材料已经生成过导图」。
+ *  · generatedAt → 材料卡上的按钮变「已生成」，同一份材料不再重复生成；
+ *  · generatedPartial + generatedRemaining → 大材料一次建不完（MAX_CHAPTERS 上限），按钮变「继续生成」，
+ *    接着建时 runChunkedBuild 会跳过已经长出子卡的章，不会重复。
+ * 只有生成真的走完（phase=done）才会调到这里；失败不记，用户可以直接重试。
+ */
+async function markMaterialGenerated(id, materialId, info) {
+  if (!materialId) return
+  try {
+    const list = await loadMaterials(id)
+    const item = list.find((entry) => entry.id === materialId)
+    if (!item) return
+    item.generatedAt = new Date().toISOString()
+    item.generatedCards = Number(info && info.cards) || 0
+    item.generatedPartial = Boolean(info && info.partial)
+    item.generatedRemaining = Number(info && info.remaining) || 0
+    await saveMaterials(id, list)
+  } catch {
+    /* 记不上不影响已经建好的图 */
+  }
+}
+
+/**
+ * 这张图现在用哪个模型 / 想多深（`mindmap/model.json`）。
+ * 没有存过就按宿主默认模型 + DeepSeek 的「标准」档算；目录读不到时 provider/model 为空，
+ * 调用方沿用宿主默认（别硬编一个不存在的模型）。
+ */
+async function modelChoiceFor(id) {
+  return resolveChoice(HOST_CTX, join(mapDir(id), 'mindmap'))
+}
+
 async function importMaterial(id, name, base64) {
   // 格式白名单先拦：文件选择框只是"建议"，直接把接口打的、拖进来的都要挡住
+  // 视频单独说清楚「暂不支持」，别让它看起来像格式坏了
+  if (VIDEO_EXTS.includes(extname(String(name || '')).toLowerCase())) throw new Error(VIDEO_UNSUPPORTED)
   if (!isMaterialFile(name)) {
     const ext = String(name || '').split('.').pop() || ''
     throw new Error('不支持 .' + ext + ' 格式。能导入的是：' + MATERIAL_LABEL)
@@ -742,7 +1048,13 @@ async function importMaterial(id, name, base64) {
   const tmpDir = join(dir, 'mindmap', 'tmp')
   await mkdir(tmpDir, { recursive: true })
   await mkdir(assets, { recursive: true })
-  const safe = String(name || 'material').replace(/[^\w\u4e00-\u9fa5.-]/g, '_').slice(0, 80)
+  // 截断只截主名、把扩展名留住：扩展名一起被截掉时临时文件就「没有格式」，
+  // 解析器和 python 侧都认不出来（长文件名的材料以前会因此报「不支持这种格式」）
+  const rawName = String(name || 'material')
+  const rawExt = extname(rawName).toLowerCase()
+  const stemSource = rawExt ? rawName.slice(0, -rawExt.length) : rawName
+  const stem = stemSource.replace(/[^\w\u4e00-\u9fa5.-]/g, '_').slice(0, Math.max(8, 80 - rawExt.length))
+  const safe = stem + rawExt
   const tmpFile = join(tmpDir, Date.now().toString(36) + '-' + safe)
   const bytes = Buffer.from(String(base64 || ''), 'base64')
   if (!bytes.length) throw new Error('空文件')
@@ -753,7 +1065,8 @@ async function importMaterial(id, name, base64) {
   await writeFile(tmpFile, bytes)
   let parsed
   try {
-    parsed = await parseMaterial(tmpFile, assets, safe)
+    // 传原始文件名：safe 截到 80 字时可能把扩展名截掉，parseMaterial 要靠它分派格式
+    parsed = await parseMaterial(tmpFile, assets, String(name || safe))
   } finally {
     rm(tmpFile, { force: true }).catch(() => {})
   }
@@ -1131,7 +1444,7 @@ async function searchMaterialsSmart(id, materials, queries, options = {}) {
 async function expandQueryTerms(id, text) {
   const source = String(text || '').trim().slice(0, 200)
   if (!source) return []
-  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
+  const selection = await modelChoiceFor(id)
   try {
     const result = await countedStream(id, {
       provider: selection.provider,
@@ -1192,7 +1505,7 @@ async function startAudit(id) {
 
   const materials = await loadMaterials(id)
   const byId = new Map(cards.map((card) => [card.id, card]))
-  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
+  const selection = await modelChoiceFor(id)
   const effort = await lowestEffort(selection)
   const run = {
     runId: 'audit_' + Date.now().toString(36),
@@ -1441,7 +1754,7 @@ async function startQuiz(id, cardId) {
     .slice(0, 4)
   const found = await searchMaterialsSmart(id, materials, queries, { limit: 3, maxChars: QUIZ_MATERIAL_MAX, expand: true })
   const materialText = found.text
-  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
+  const selection = await modelChoiceFor(id)
   const effort = await lowestEffort(selection)
   const instruction = quizInstruction({
     docTitle: doc.title,
@@ -1518,7 +1831,7 @@ async function keepQuiz(id, payload) {
  *   · 大材料：先按材料自己的目录建「章节点」（不问模型），再逐章逐片让模型建卡。
  *     一次请求只喂 ≤ PIECE_CHARS 字，所以 60 页讲义也不用再"只读开头"。
  */
-const SINGLE_SHOT_CHARS = 14000 // 与 agent.js 的 MAX_TEXT 对齐：超过它，一次请求必然要丢了
+// SINGLE_SHOT_CHARS 在 genPlan.js（和提示词/卡片数的软上限放一起，纯函数好推演）
 const CHAPTER_CHARS = 12000 // 一章多大（章节点来自材料目录，太长就再拆）
 const PIECE_CHARS = 6000 // 一次请求喂多少字
 const MAX_CHAPTERS = 60 // 单次建图的章数上限（防呆）：超出部分下次再点会接着建，不会丢
@@ -1681,6 +1994,9 @@ async function runChunkedBuild(id, run, store, options) {
       }
     }
   }
+  // 逐片写盘时每片都不排（relayout:false）：生成过程中反复整图重排既慢又会把画面甩来甩去。
+  // 全部写完在这里置一次：这一轮是并进现有体系（章节点挂在根卡下），客户端整张图排一次。
+  if (cards > 0) revision = (await requestRelayout(id)) || revision
   await store.finish(run, {
     phase: 'done',
     cards,
@@ -1688,14 +2004,23 @@ async function runChunkedBuild(id, run, store, options) {
     mode: 'merge',
     reason:
       `材料 ${total} 字 → ${capped.length} 章（逐片建卡）` +
-      (dropped ? `；还有 ${dropped} 章没建，再点一次「用材料生成导图」会接着建` : ''),
+      (dropped ? `；还有 ${dropped} 章没建，点「继续生成」会接着建` : ''),
     revision,
   })
+  return { cards, edges, dropped }
 }
 
-async function runAgent(id, instruction) {
+async function runAgent(id, instruction, materialId) {
   const existing = RUNS.get(id)
   if (existing && !existing.done) throw new Error('这张导图正在生成，先等它跑完')
+  // 按材料生成：先挡「这份已经生成过」「这份不在了」，别等跑到一半才失败
+  const wanted = materialId ? String(materialId) : ''
+  if (wanted) {
+    const list = await loadMaterials(id)
+    const found = list.find((item) => item.id === wanted)
+    if (!found) throw new Error('这份材料已经不在了')
+    if (found.generatedAt && !found.generatedPartial) throw new Error('「' + found.name + '」已经生成过导图了，不重复生成')
+  }
   const mapDirPath = mapDir(id)
   const runId = 'run_' + Date.now().toString(36)
   const store = createRunStore(mapDirPath)
@@ -1721,11 +2046,15 @@ async function runAgent(id, instruction) {
       } catch {
         /* 记录失败不影响生成 */
       }
-      // 先把**所有**材料的正文读出来：小材料走原来的「一次请求」，大材料走「分章逐片」
+      // 先把材料正文读出来：**指定了 materialId 就只读那一份**（材料页每份材料一个「生成导图」），
+      // 不指定（老接口 / 测试）才退回「所有材料」。一份材料仍可能长出多棵树 / 并进现有树，由模型决定。
       const all = await loadMaterials(id)
       if (!all.length) throw new Error('还没有导入材料')
+      const chosen = wanted ? all.find((item) => item.id === wanted) : null
+      if (wanted && !chosen) throw new Error('这份材料已经不在了')
+      run.materialId = chosen ? chosen.id : null
       const readable = []
-      for (const item of all) {
+      for (const item of chosen ? [chosen] : all) {
         let text = ''
         if (item.textFile) {
           try {
@@ -1736,42 +2065,78 @@ async function runAgent(id, instruction) {
         }
         if (text.trim()) readable.push({ ...item, text })
       }
-      if (!readable.length) throw new Error('材料里没有可读正文（可能都是图片或扫描件）')
+      if (!readable.length) {
+        throw new Error(chosen ? '这份材料没有可读正文（可能是图片或扫描件）' : '材料里没有可读正文（可能都是图片或扫描件）')
+      }
       const totalChars = readable.reduce((sum, item) => sum + item.text.length, 0)
 
-      // 模型选择与推理档：小材料和分章走同一套
-      const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
-      let effort = undefined
+      // 模型与思考等级：每张图一份（mindmap/model.json），没存过就是「宿主默认模型 + 标准档」。
+      const selection = await modelChoiceFor(id)
+      let efforts = []
       try {
         const info = await serviceOf(HOST_CTX, 'llm')?.resolveModelInfo?.(selection.provider, selection.model)
-        const efforts = info && info.reasoning && Array.isArray(info.reasoning.efforts) ? info.reasoning.efforts : []
-        if (efforts.length) effort = efforts[0].id
+        efforts = effortIds(info)
       } catch {
         /* 拿不到就用宿主默认 */
       }
+      const wantedEffort = selection.effort || 'auto'
 
-      // 材料超过一次请求能吃下的量：改成「按材料目录建章 → 逐片建卡」，一次只喂一片
-      if (totalChars > SINGLE_SHOT_CHARS) {
-        await runChunkedBuild(id, run, store, {
+      // 走哪条路不能只看材料字数：单次请求 = 现有卡片轮廓 + 整份材料 + 规则，
+      // 实测「材料 8.7k 字 + 图里 295 张卡」时提示词 3 万字，模型直接不按 JSON 输出。
+      // 所以先按材料判一次，没超再拼真实提示词、按提示词长度和现有卡片数判第二次。
+      const context = buildContext(doc)
+      const figureImages = collectFigureImages(readable, 4)
+      let prompt = ''
+      let mode = chooseMode({ materialChars: totalChars, cardCount: context.cardCount })
+      if (mode === 'single') {
+        prompt = buildPrompt({ context, materials: readable, instruction })
+        mode = chooseMode({ materialChars: totalChars, promptChars: prompt.length, cardCount: context.cardCount })
+      }
+      const effort = pickEffort(efforts, wantedEffort, mode)
+      const retryEffort = bumpEffort(efforts, effort)
+      store.log(
+        run,
+        '生成方式：' +
+          (mode === 'chunked' ? '逐片' : '一次') +
+          '（材料 ' +
+          totalChars +
+          ' 字' +
+          (prompt ? ' · 提示词 ' + prompt.length + ' 字' : '') +
+          ' · 现有卡片 ' +
+          context.cardCount +
+          '）· 推理档 ' +
+          (effort || '默认') +
+          (wantedEffort === 'auto' ? '（自动）' : ''),
+      )
+
+      /** 逐片建：单次路线失败时也走它兜底，所以抽成小函数。 */
+      const buildChunked = async () => {
+        const chunked = await runChunkedBuild(id, run, store, {
           doc,
           materials: readable,
-          figureImages: collectFigureImages(readable, 4),
+          figureImages,
           instruction,
           selection,
-          effort,
+          effort: pickEffort(efforts, wantedEffort, 'chunked'),
         })
+        if (!chunked.cards) throw new Error('一片都没建成（模型没有返回可用内容），可以重试或换个模型')
+        await markMaterialGenerated(id, chosen?.id, {
+          cards: chunked.cards,
+          partial: chunked.dropped > 0,
+          remaining: chunked.dropped,
+        })
+        return chunked
+      }
+
+      if (mode === 'chunked') {
+        await buildChunked()
         return
       }
 
-      // 小材料一次请求：材料总量已经被 SINGLE_SHOT_CHARS 把住了，就把**所有**材料都进去。
+      // 小材料一次请求：材料量和提示词长度都已经被软上限把住了，就把**所有**材料都进去。
       // （以前只取最近 3 份，第 4 份及更早的会被静默丢掉，用户以为「AI 没读那份材料」。）
-      const picked = readable
-      const materials = picked
-      const figureImages = collectFigureImages(picked, 4)
-
-      const context = buildContext(doc)
-      const prompt = buildPrompt({ context, materials, instruction })
-      store.log(run, '材料 ' + picked.length + ' 份 · 提示词 ' + prompt.length + ' 字 · 现有卡片 ' + context.cardCount)
+      const materials = readable
+      store.log(run, '材料 ' + materials.length + ' 份 · 提示词 ' + prompt.length + ' 字 · 现有卡片 ' + context.cardCount)
 
       const attachments = serviceOf(HOST_CTX, 'attachments')
       const content = [{ type: 'text', text: prompt }]
@@ -1790,52 +2155,62 @@ async function runAgent(id, instruction) {
 
       run.phase = 'thinking'
       store.log(run, '模型开始生成（' + (selection.model || '默认') + (effort ? ' · ' + effort : '') + '）')
-      const result = await countedStream(id, {
-        provider: selection.provider,
-        model: selection.model,
-        messages: [{ role: 'user', content }],
-        maxTokens: 12000,
-        reasoningEffort: effort,
-      })
-      const raw = result.text
-      store.log(run, '模型返回 ' + raw.length + ' 字 · 结束原因 ' + (typeof result.finishReason === 'string' ? result.finishReason : JSON.stringify(result.finishReason || null)))
-      if (!raw.trim()) throw new Error('模型没有输出正文')
-
-      run.phase = 'parsing'
-      let plan
+      // 单次请求失败（空正文 / 不按 JSON 输出）不让用户白等：自动改走逐片兜底。
+      // 网络类错误不兜底（逐片也一样会失败，还会白花一轮 token），直接抛给外面记 error。
+      let plan = null
       try {
-        plan = parsePlan(raw)
-      } catch (error) {
-        store.log(run, '第一次 JSON 解析失败，重试一次')
-        const retry = await countedStream(id, {
+        const result = await countedStream(id, {
           provider: selection.provider,
           model: selection.model,
-          messages: [
-            { role: 'user', content },
-            { role: 'assistant', content: [{ type: 'text', text: raw.slice(0, 6000) }] },
-            { role: 'user', content: [{ type: 'text', text: '上面的输出不是合法 JSON。请只输出那一个 JSON 对象，不要任何解释或代码块。' }] },
-          ],
+          messages: [{ role: 'user', content }],
           maxTokens: 12000,
           reasoningEffort: effort,
         })
-        store.log(run, '重试返回 ' + retry.text.length + ' 字')
-        plan = parsePlan(retry.text)
+        const raw = result.text
+        store.log(run, '模型返回 ' + raw.length + ' 字 · 结束原因 ' + (typeof result.finishReason === 'string' ? result.finishReason : JSON.stringify(result.finishReason || null)))
+        if (!raw.trim()) throw new Error('模型没有输出正文')
+
+        run.phase = 'parsing'
+        try {
+          plan = parsePlan(raw)
+        } catch (error) {
+          store.log(run, '第一次 JSON 解析失败，提一档推理重试一次')
+          const retry = await countedStream(id, {
+            provider: selection.provider,
+            model: selection.model,
+            messages: [
+              { role: 'user', content },
+              { role: 'assistant', content: [{ type: 'text', text: raw.slice(0, 6000) }] },
+              { role: 'user', content: [{ type: 'text', text: '上面的输出不是合法 JSON。请只输出那一个 JSON 对象，不要任何解释或代码块。' }] },
+            ],
+            maxTokens: 12000,
+            reasoningEffort: retryEffort,
+          })
+          store.log(run, '重试返回 ' + retry.text.length + ' 字 · 推理档 ' + (retryEffort || '默认'))
+          plan = parsePlan(retry.text)
+        }
+      } catch (error) {
+        const reason = String(error && error.message ? error.message : error)
+        if (!/JSON|没有输出正文|没有返回/.test(reason)) throw error
+        store.log(run, '一次请求失败（' + reason.slice(0, 80) + '），改用逐片生成兜底')
+        await buildChunked()
+        return
       }
 
       run.phase = 'applying'
       // 走 applyPlanToMap：和用户保存、AI 改图排同一条串行队列，写前比对 revision、冲突重试、
-      // 自动留快照、更新索引。以前这里是自己 readDocFile → writeDocFile（不排队、不比 revision），
-      // 恰好撞上一次保存或 AI 改图时，后写的整份会把前一次的改动静默覆盖掉。
-      // relayout:false —— 保持原来"不自动重排"的行为（想让它排就交给用户点「排版」）。
+      // 自动留快照、更新索引。写入口会按「另开的树 / 并进现有体系」决定客户端排多大范围
+      // （见 relayoutScope），这里不用再传 relayout。
       const applied = await applyPlanToMap(id, plan, {
         images: figureImages.map((img) => ({ rel: img.rel, source: img.source })),
-        relayout: false,
       })
+      if (!applied.cards && !applied.edges) throw new Error('模型没有给出任何卡片')
       store.log(run, '写入 ' + applied.cards + ' 张卡、' + applied.edges + ' 条连线')
       if (applied.droppedCards || applied.droppedEdges) {
         store.log(run, '注意：模型一次给了超出上限的内容，少写了 ' + (applied.droppedCards || 0) + ' 张卡 / ' + (applied.droppedEdges || 0) + ' 条连线（再点一次生成可接着建）')
       }
       await store.finish(run, { phase: 'done', cards: applied.cards, edges: applied.edges, mode: applied.mode, reason: applied.reason, revision: applied.revision })
+      await markMaterialGenerated(id, chosen?.id, { cards: applied.cards, partial: false })
     } catch (error) {
       await store.finish(run, { phase: 'error', error: String(error && error.message ? error.message : error) })
     }
@@ -2159,6 +2534,16 @@ async function handleApi(req, res) {
     sendJson(res, { materials: await loadMaterials(id) })
     return
   }
+  // 模型与思考等级：面板顶上那一行。目录现读宿主 llm 服务（和 DSH 自己的模型选择器同源），
+  // 所以换账号 / 模型下架都跟着变，不需要改插件。
+  if (method === 'GET' && route === '/model/config') {
+    const id = String(url.searchParams.get('id') || '')
+    const dir = join(mapDir(id), 'mindmap')
+    const catalog = await buildCatalog(HOST_CTX)
+    const choice = await resolveChoice(HOST_CTX, dir)
+    sendJson(res, { catalog, choice })
+    return
+  }
   // 某个素材在不在（客户端据此决定要不要把自绘的 SVG 再栅格一遍）
   if (method === 'GET' && route === '/asset/exists') {
     const id = String(url.searchParams.get('id') || '')
@@ -2267,10 +2652,25 @@ async function handleApi(req, res) {
       )
       return
     case '/map/create':
-      sendJson(res, await createMap(payload.title, payload.group))
+      sendJson(res, await createMap(payload.title, payload.folderId, payload.group))
       return
     case '/map/rename':
-      sendJson(res, await renameMap(String(payload.id || ''), payload.title, payload.group))
+      sendJson(res, await renameMap(String(payload.id || ''), payload.title, payload.folderId, payload.group))
+      return
+    case '/map/move':
+      sendJson(res, await moveMap(String(payload.id || ''), payload.folderId))
+      return
+    case '/folder/create':
+      sendJson(res, await createFolder(payload.name, payload.parentId))
+      return
+    case '/folder/rename':
+      sendJson(res, await renameFolder(String(payload.id || ''), payload.name))
+      return
+    case '/folder/delete':
+      sendJson(res, await deleteFolder(String(payload.id || '')))
+      return
+    case '/folder/move':
+      sendJson(res, await moveFolder(String(payload.id || ''), payload.parentId))
       return
     case '/map/copy':
       sendJson(res, await copyMap(String(payload.id || '')))
@@ -2332,6 +2732,28 @@ async function handleApi(req, res) {
     case '/material/import': {
       const record = await importMaterial(String(payload.id || ''), payload.name, payload.data)
       sendJson(res, { material: record })
+      return
+    }
+    case '/model/config': {
+      // 选模型 / 思考等级：校验 → 落这张图的 model.json → 活着的会话立刻切到下一轮请求。
+      // 不做「静默改成别的」：模型不在目录里就报错，让用户重新选。
+      const id = String(payload.id || '')
+      const dir = join(mapDir(id), 'mindmap')
+      const raw = payload.choice && typeof payload.choice === 'object' ? payload.choice : {}
+      const provider = String(raw.provider || '').trim()
+      const model = String(raw.model || '').trim()
+      const catalog = await buildCatalog(HOST_CTX)
+      const entry = findModel(catalog, provider, model)
+      if (!entry) throw new Error('这个模型现在不在可用目录里，请重新选一个')
+      const ids = effortsOf(entry).map((item) => item.id)
+      let effort = String(raw.effort || '').trim()
+      if (effort && ids.length && !ids.includes(effort)) throw new Error('「' + model + '」不支持这个思考等级')
+      if (!effort) effort = defaultEffortFor(catalog, provider, model)
+      const choice = { provider, model, effort }
+      await writeChoice(dir, choice)
+      // 已经建过会话就立刻切；没会话就让下次 ensure() 按新选择建/恢复
+      const applied = SESSION_AGENTS ? SESSION_AGENTS.applyModel(id, choice) : false
+      sendJson(res, { choice, applied })
       return
     }
     case '/material/remove': {
@@ -2582,7 +3004,7 @@ async function handleApi(req, res) {
       return
     }
     case '/agent/run': {
-      const started = await runAgent(String(payload.id || ''), payload.instruction)
+      const started = await runAgent(String(payload.id || ''), payload.instruction, payload.materialId)
       sendJson(res, { runId: started.runId })
       return
     }
@@ -2610,7 +3032,7 @@ async function oneShotExplain(id, card) {
       ],
     },
   ]
-  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
+  const selection = await modelChoiceFor(id)
   const result = await countedStream(id, {
     provider: selection.provider,
     model: selection.model,
@@ -2642,7 +3064,7 @@ async function oneShotChat(id, text) {
       ],
     },
   ]
-  const selection = serviceOf(HOST_CTX, 'agentDefaultModel')?.currentSelection?.() || {}
+  const selection = await modelChoiceFor(id)
   const result = await countedStream(id, {
     provider: selection.provider,
     model: selection.model,

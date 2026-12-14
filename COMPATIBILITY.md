@@ -1,8 +1,8 @@
 # DSH 版本适配
 
-> 目标版本：**v0.2.1-rc.5**（本机现状）、**v0.2.2-rc.5**、**v0.3.0-rc.1**（nightly 通道当前推的就是它；0.3.0-alpha.1 是它的前身）
+> 目标版本：**v0.2.1-rc.5**、**v0.2.2-rc.5**、**v0.3.0-rc.1**、**v0.3.0-rc.2**（本机现状）
 > 支持策略：**一个包体**，运行时按「能力」探测分支——不是两个包体，也不按版本号分支
-> 最后更新：2026-12-14 00:45（本机已升级到 0.3.0-rc.1 并**实跑通过**，见「v0.3.0-rc.1」那段）
+> 最后更新：2026-12-14 21:00（0.3.0-rc.2 实载复核：**无需额外适配、未发新版**，见「v0.3.0-rc.2」那段）
 
 ---
 
@@ -112,6 +112,27 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 > 旧版表格里「工具注册 ⏳ 待实现 / 0.3 挂着 ToolRegistry 等适配」那一条，基于 0.3.0-alpha.1 的
 > 升级指南描述的中间设计，与实际包不符：**rc.1 不需要为工具注册写新分支**。
 > 兜底分支（只剩 `get/getAll` 时如实报「没装上」）留着，代价是 0 行，收益是将来真被删时能查。
+
+### v0.3.0-rc.2 —— 2026-12-14 21:00 复核：无需额外适配（未发新版）
+
+升级指南（`docs/upgrade-guide/README.md`）里 0.3.0-rc.1 → 0.3.0-rc.2 只有一条 `cua-bundle-retired`
+（自动电脑操作从可选组合包移入内置插件配置，开关存 profile 的 `ui-cua.enabled`），本插件不用 CUA，不命中；
+`v0.3.0-rc.2/` 目录下只有 `cua-native-cleanup`（原生构建产物清理），同样不命中。逐包对比 rc.1 与 rc.2 的
+`lib` / `src`：除版本号外，只有 `dsh-agent-loop` 把已废弃的 `config.agents` 从「校验必败」放宽为「警告并忽略」
+（本插件不走这条路）和 `dsh-client-modules` 的注释/构建号变化；插件用到的服务、工具注册与客户端加载形态都没变。
+
+本机实载复核（桌面版 **0.3.0-rc.2**，插件版本 **1.0.3 不改代码**）：
+
+| 验的什么 | 结果 |
+|---|---|
+| 插件加载 / 能力探测 | 启动日志 `runtime=0.3.0-rc.2 tools=register+root(0.3.x) systemPrompt=section agents=create/resume/get` |
+| `engines.dsh` | `>=0.2.1-rc.5 <0.4.0` 放行 rc.2；profile 的 bundle 列表里 `dsh-mindmap` enabled，无 `incompatible-version` |
+| 接口可达 | `GET /dsh-mindmap/api/dsh`、`/api/maps`、`/api/model/config`、`/api/agent/session` 均 200（rc.1 的 `auth: 'anonymous'` 继续生效） |
+| 能力快照 | `tools.register/root`、`agents.create/resume/get`、`systemPrompt.section` 均为 true；`webServer`、`llm`、`agentDefaultModel`、`attachments`、`sessionTitle` 均在 |
+
+结论：**0.3.0-rc.2 不需要改代码、也不需要发新版**（版本保持 1.0.3）。
+未做：没有在 rc.2 上重跑真会话 / 六个工具 / 切换模型（会花模型额度）；这几项沿用 rc.1 的实跑结论，rc.2 的包对比也没有碰到它们。
+注：`GET /api/dsh` 的能力快照里 `services.workspaceRegistry` 为 `false`（0.3.0-rc.1 没留这项快照；`dsh-workspace` 源码除版本号外无变化，服务本身仍在），会话挂载未在 rc.2 上重跑。
 
 ---
 

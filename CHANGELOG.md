@@ -1,5 +1,12 @@
 # 变更记录
 
+## 未发版 — 2026-12-14
+
+### DSH 0.3.0-rc.2 兼容性复核
+
+- **无需代码改动，版本号仍为 1.0.3**。升级指南 0.3.0-rc.1 → 0.3.0-rc.2 只有 `cua-bundle-retired`（自动电脑操作移入内置插件配置），本插件不用 CUA；逐包对比也没有碰到插件用到的服务与工具接口。
+- 本机实载（桌面版 0.3.0-rc.2）：启动日志 `runtime=0.3.0-rc.2 tools=register+root(0.3.x) systemPrompt=section agents=create/resume/get`；`GET /dsh-mindmap/api/dsh`、`/api/maps`、`/api/model/config`、`/api/agent/session` 均 200。详情见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+
 ## 1.0.3 — 2026-12-14
 
 ### DSH 0.3.0-rc.1 适配
